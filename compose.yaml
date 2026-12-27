@@ -1,0 +1,15 @@
+services:
+  game:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - .:/app
+      - game_dependencies:/app/node_modules
+    environment:
+      CHOKIDAR_USEPOLLING: "true"
+    command: npm run dev
+
+volumes:
+  game_dependencies:
