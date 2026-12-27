@@ -36,11 +36,11 @@
 
 When you drop to one card, press **My Last Card**. You may also press it in advance while holding two cards on your turn; it takes effect when you reach one.
 
-- **0–1.5 s (protected):** only you can act. Catches are refused, and nobody can pre-select or queue one.
-- **1.5–4.5 s (catch window):** if you haven't declared, any other active player may press **Catch Last Card** and pick you from the list. The first catch the server receives makes you draw exactly 2 cards; later catches and late declarations do nothing.
-- **After 4.5 s:** the chance expires with no penalty.
-- Declaring before anyone catches you ends the window. Picking up cards, elimination or the end of the round also ends it, and no penalty applies after the round is over.
-- Bots follow the same windows. Easy bots sometimes forget to declare and rarely catch anyone; hard bots are quicker and more reliable.
+- **Catch Last Card** is enabled all game. It opens a list of every opponent holding exactly one card who hasn't declared; you must choose one yourself. Nothing is caught or queued automatically. With nobody eligible it shows a short message.
+- A successful catch makes the target draw exactly 2 cards.
+- You stay catchable for as long as you hold one undeclared card: until you declare, pick up cards, are eliminated, or the round ends. There is no time limit and **no automatic penalty**: only a catch costs cards.
+- Declarations and catches are applied in the order the server receives them. Whichever arrives first wins; later ones do nothing, so a penalty is never applied twice. Nothing applies after the round ends.
+- Bots follow the same rules with human-like reaction times: they never catch anyone sooner than 1.3 s after that player reaches one card (hard bots 1.3–2.6 s, easy bots 2.2–5 s and only sometimes). Easy bots also forget to declare more often.
 
 ## End of round
 

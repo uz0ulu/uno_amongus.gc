@@ -6,7 +6,7 @@
  */
 import { BOT_PROFILES, type Difficulty, between, chooseBotAction } from "./bot.js";
 import { type Action, type ActionContext, GameError, type GameState, applyAction, createGame } from "./engine.js";
-import { LAST_CARD_PROTECT_MS, MAX_PLAYERS, MIN_PLAYERS } from "./rules.js";
+import { MAX_PLAYERS, MIN_PLAYERS } from "./rules.js";
 import { type PlayerView, spectatorView, viewFor } from "./view.js";
 
 export const TURN_TIMER_CHOICES = [0, 15, 30, 60] as const;
@@ -241,10 +241,10 @@ function planReactions(s: Session, before: GameState, after: GameState, ctx: Act
   if (after.winnerId !== null) return [];
   const live = (s.reactions ?? []).filter((r) => after.pendingLastCards.some((p) => p.playerId === r.targetId));
   const fresh = after.pendingLastCards.filter(
-    (p) => !before.pendingLastCards.some((q) => q.playerId === p.playerId && q.protectedUntil === p.protectedUntil),
+    (p) => !before.pendingLastCards.some((q) => q.playerId === p.playerId && q.since === p.since),
   );
   for (const pending of fresh) {
-    const startedAt = pending.protectedUntil - LAST_CARD_PROTECT_MS;
+    const startedAt = typeof pending.since === "number" ? pending.since : ctx.now;
     const owner = s.seats.find((x) => x.id === pending.playerId);
     if (owner?.isBot) {
       const profile = BOT_PROFILES[owner.difficulty ?? "easy"];
@@ -258,7 +258,7 @@ function planReactions(s: Session, before: GameState, after: GameState, ctx: Act
       if (!seat?.isBot) continue;
       const profile = BOT_PROFILES[seat.difficulty ?? "easy"];
       if (ctx.rng() < profile.catchChance) {
-        live.push({ kind: "catch", botId: seat.id, targetId: pending.playerId, at: pending.protectedUntil + between(profile.catchDelay, ctx.rng) });
+        live.push({ kind: "catch", botId: seat.id, targetId: pending.playerId, at: startedAt + between(profile.catchDelay, ctx.rng) });
       }
     }
   }
@@ -286,20 +286,16 @@ export function autopilotDueAt(session: Session): number | null {
   return deadline === null ? null : Math.max(deadline, session.lastActionAt + AUTOPILOT_DELAY_MS);
 }
 
-/** The next time tick() has something to do: a bot reaction, a catch window closing or an autopilot move. */
+/** The next time tick() has something to do: a bot reaction or an autopilot move. */
 export function nextWakeAt(session: Session): number | null {
   if (!roundInProgress(session)) return null;
-  // An old save may hold pending entries without expiresAt: wake now so tick() clears them.
-  const times = [
-    ...session.game!.pendingLastCards.map((p) => (typeof p.expiresAt === "number" ? p.expiresAt : 0)),
-    ...(session.reactions ?? []).map((r) => r.at),
-  ];
+  const times = (session.reactions ?? []).map((r) => r.at);
   const due = autopilotDueAt(session);
   if (due !== null) times.push(due);
   return times.length ? Math.min(...times) : null;
 }
 
-/** Runs due bot reactions, closes expired catch windows, then plays one autopilot move if due. */
+/** Runs due bot reactions, then plays one autopilot move if due. Never penalizes anyone by itself. */
 export function tick(session: Session, ctx: ActionContext): Session {
   if (!roundInProgress(session)) return session;
   let s = session;
@@ -320,9 +316,7 @@ export function tick(session: Session, ctx: ActionContext): Session {
       }
     }
   }
-  if (roundInProgress(s) && s.game!.pendingLastCards.some((p) => !(p.expiresAt > ctx.now))) {
-    s = act(s, { type: "tick" }, ctx);
-  }
+
   const due = autopilotDueAt(s);
   if (due === null || due > ctx.now || !roundInProgress(s)) return s;
 

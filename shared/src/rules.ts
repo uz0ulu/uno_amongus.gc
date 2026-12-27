@@ -5,12 +5,7 @@ export const MAX_PLAYERS = 10;
 export const HAND_SIZE = 7;
 /** A player holding this many cards or more is eliminated for the round. */
 export const OVERLOAD_THRESHOLD = 20;
-/** A player with no playable card draws up to this many, stopping at the first playable one. */
-/** Time after dropping to one card in which "Last card" can still be pressed. */
-/** After reaching one card: only that player may declare during this protected period. */
-export const LAST_CARD_PROTECT_MS = 1500;
-/** Then other active players may catch an undeclared last card for this long. */
-export const LAST_CARD_CATCH_MS = 3000;
+/** Cards a player draws when caught holding one undeclared card. */
 export const LAST_CARD_PENALTY = 2;
 
 /** The public facts that decide whether a card can be played. */

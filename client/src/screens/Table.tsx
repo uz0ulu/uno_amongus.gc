@@ -330,31 +330,39 @@ export function Table({
   };
 
   // ---- My Last Card / Catch Last Card -----------------------------------
-  // Everything here is derived from the server's state and clock; the server decides.
+  // Everything here is derived from the server's state; the server decides who is catchable
+  // and applies declarations and catches in the order it receives them. The clock only
+  // times the brief "Caught!" / "Last card!" tags.
   const recentEvent = Math.max(game.lastCatch?.at ?? 0, game.lastDeclare?.at ?? 0);
-  const clockOn = playingNow(game) && (game.pendingLastCards.length > 0 || serverNow(clockOffset) - recentEvent < FLAG_MS);
+  const clockOn = playingNow(game) && serverNow(clockOffset) - recentEvent < FLAG_MS;
   const now = useServerClock(clockOn, clockOffset);
   const me = game.seats.find((s) => s.id === view.you);
   const iAmIn = Boolean(me && !me.eliminated) && game.winnerId === null;
-  const pendingMine = game.pendingLastCards.some((p) => p.playerId === view.you && now < p.expiresAt);
+  const pendingMine = game.pendingLastCards.some((p) => p.playerId === view.you);
   const canDraw = myTurn && !forced;
   const declared =
     game.lastCardDeclared ||
     (game.hand.length === 1 && !pendingMine && game.lastDeclare?.playerId === view.you);
   const canLastCard = iAmIn && (pendingMine || (myTurn && game.hand.length === 2 && !game.lastCardDeclared));
-  // Catchable: past the 1.5 s protected period, before expiry, still holding one card and still in.
+  // Catchable: an opponent holding exactly one card who hasn't declared it.
   const catchable = iAmIn
     ? game.pendingLastCards.filter((p) => {
-        if (p.playerId === view.you || now < p.protectedUntil || now >= p.expiresAt) return false;
+        if (p.playerId === view.you) return false;
         const seat = game.seats.find((s) => s.id === p.playerId);
         return Boolean(seat && !seat.eliminated && seat.cardCount === 1);
       })
     : [];
   const canCatch = catchable.length > 0;
-  // The list follows the live state: it closes itself when nobody is left to catch.
+  // Catch Last Card stays enabled all round. With nobody to catch, the list shows a short
+  // message and then closes itself; it never catches or queues anything on its own.
   useEffect(() => {
-    if (!canCatch) setCatchOpen(false);
-  }, [canCatch]);
+    if (!catchOpen || canCatch) return;
+    const id = setTimeout(() => setCatchOpen(false), 1800);
+    return () => clearTimeout(id);
+  }, [catchOpen, canCatch]);
+  useEffect(() => {
+    if (!iAmIn) setCatchOpen(false);
+  }, [iAmIn]);
   const catchTarget = async (targetId: string) => {
     setCatchOpen(false);
     await net.catchLastCard(targetId); // a lost race is refused by the server; nothing to undo
@@ -574,7 +582,7 @@ export function Table({
         <button
           type="button"
           className={`button button--secondary table-actions__button table-actions__lc ${canCatch ? "table-actions__catch--ready" : ""}`}
-          disabled={!canCatch}
+          disabled={!iAmIn}
           onClick={() => setCatchOpen((o) => !o)}
           aria-expanded={catchOpen}
           aria-haspopup="listbox"
@@ -582,6 +590,11 @@ export function Table({
           <span>Catch Last</span>
           <span>Card</span>
         </button>
+        {catchOpen && !canCatch && (
+          <div className="catch-list catch-list--empty" role="status">
+            No one to catch right now.
+          </div>
+        )}
         {catchOpen && canCatch && (
           <div className="catch-list" role="listbox" aria-label="Catch a player who hasn’t declared">
             {catchable.map((p) => {

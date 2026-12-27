@@ -95,9 +95,9 @@ export function HowToPlay({ onClose }: { onClose: () => void }) {
       <h2 id="last" className="section-title section-title--spaced">My Last Card and Catch Last Card</h2>
       <ul className="rules">
         <li>{LAST_CARD_RULES.declare}</li>
-        <li>{LAST_CARD_RULES.protect}</li>
         <li>{LAST_CARD_RULES.catch}</li>
-        <li>{LAST_CARD_RULES.expire}</li>
+        <li>{LAST_CARD_RULES.window}</li>
+        <li>{LAST_CARD_RULES.order}</li>
       </ul>
 
       <h2 id="out" className="section-title section-title--spaced">Out & winning</h2>

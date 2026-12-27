@@ -8,7 +8,7 @@
  */
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { DEFAULT_AVATAR, type GameState, LAST_CARD_CATCH_MS, LAST_CARD_PENALTY, LAST_CARD_PROTECT_MS, createRng } from "@gc/shared";
+import { DEFAULT_AVATAR, type GameState, LAST_CARD_PENALTY, createRng } from "@gc/shared";
 import { Server } from "socket.io";
 import { io as connect } from "socket.io-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -290,15 +290,12 @@ describe("rules audit through the room server", () => {
     t.expectSynced();
   });
 
-  it("Last card: catches are refused for 1.5 s, then the first catch costs exactly 2", () => {
+  it("Last card: catchable straight away; of two simultaneous catches the first costs exactly 2", () => {
     const t = make(3);
     const a = num("red", 1);
     t.inject({ hands: [[a, num("blue", 9)], spare(), spare()] });
     t.play(0, a.id);
     expect(t.view(1).pendingLastCards.map((p) => p.playerId)).toEqual([t.ids[0]]);
-    t.advance(LAST_CARD_PROTECT_MS - 1);
-    expectRejected(() => t.manager.play(t.code, t.ids[1]!, "catch", { targetId: t.ids[0] }), "catch_too_early");
-    t.advance(1);
     // Two players press Catch at the same moment: the server applies them in order.
     t.manager.play(t.code, t.ids[1]!, "catch", { targetId: t.ids[0] });
     expectRejected(() => t.manager.play(t.code, t.ids[2]!, "catch", { targetId: t.ids[0] }), "catch_not_available");
@@ -307,12 +304,12 @@ describe("rules audit through the room server", () => {
     t.expectSynced();
   });
 
-  it("Last card: declaring first removes the catch; an uncaught miss expires with no penalty", () => {
+  it("Last card: declaring first removes the catch; an unchallenged miss is never penalized", () => {
     const u = make(3);
     const b = num("red", 1);
     u.inject({ hands: [[b, num("blue", 9)], spare(), spare()] });
     u.play(0, b.id);
-    u.advance(LAST_CARD_PROTECT_MS + 200); // even after protection, a declaration still saves them
+    u.advance(30_000);
     u.manager.play(u.code, u.ids[0]!, "lastCard", {});
     expectRejected(() => u.manager.play(u.code, u.ids[1]!, "catch", { targetId: u.ids[0] }), "catch_not_available");
     expect(u.raw().players[0]!.hand).toHaveLength(1);
@@ -321,11 +318,12 @@ describe("rules audit through the room server", () => {
     const c = num("red", 1);
     v.inject({ hands: [[c, num("blue", 9)], spare(), spare()] });
     v.play(0, c.id);
-    v.advance(LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS);
+    v.advance(10 * 60_000);
     v.manager.tickRoom(v.code);
-    expect(v.raw().pendingLastCards).toHaveLength(0);
-    expect(v.raw().players[0]!.hand).toHaveLength(1);
-    expectRejected(() => v.manager.play(v.code, v.ids[1]!, "catch", { targetId: v.ids[0] }), "catch_not_available");
+    expect(v.raw().players[0]!.hand).toHaveLength(1); // no automatic penalty, ever
+    expect(v.raw().pendingLastCards).toHaveLength(1); // still catchable
+    v.manager.play(v.code, v.ids[2]!, "catch", { targetId: v.ids[0] });
+    expect(v.raw().players[0]!.hand).toHaveLength(3);
     v.expectSynced();
   });
 
@@ -336,7 +334,7 @@ describe("rules audit through the room server", () => {
     t.manager.play(t.code, t.ids[0]!, "lastCard", {});
     t.play(0, a.id);
     expect(t.raw().pendingLastCards).toHaveLength(0);
-    t.advance(LAST_CARD_PROTECT_MS);
+    t.advance(2000);
     expectRejected(() => t.manager.play(t.code, t.ids[1]!, "catch", { targetId: t.ids[0] }), "catch_not_available");
   });
 
@@ -453,17 +451,13 @@ describe("live sockets stay in sync with the server", () => {
       const ids = manager.sessionOf(code)!.game!.players.map((p) => p.id);
       const byId = new Map(clients.map((c) => [c.states.at(-1)!.you, c]));
 
-      // p0 holds one undeclared card; still protected for another second.
+      // p0 holds one undeclared card.
       const state = makeState({ hands: [[num("blue", 9)], spare(), spare()], turn: 1 });
       state.players.forEach((p, i) => (p.id = ids[i]!));
       const t0 = Date.now();
-      state.pendingLastCards = [{ playerId: ids[0]!, protectedUntil: t0 + 1000, expiresAt: t0 + 4000 }];
+      state.pendingLastCards = [{ playerId: ids[0]!, since: t0 }];
       (manager.sessionOf(code) as { game: GameState }).game = state;
 
-      const early = await byId.get(ids[1]!)!.socket.emitWithAck("game:catch", { targetId: ids[0] });
-      expect(early).toMatchObject({ ok: false, error: "catch_too_early" });
-
-      state.pendingLastCards[0]!.protectedUntil = Date.now() - 1; // protection over
       const [a, b] = await Promise.all([
         byId.get(ids[1]!)!.socket.emitWithAck("game:catch", { targetId: ids[0] }),
         byId.get(ids[2]!)!.socket.emitWithAck("game:catch", { targetId: ids[0] }),

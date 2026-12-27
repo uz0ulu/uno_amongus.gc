@@ -3,7 +3,7 @@ import type { Difficulty } from "./bot.js";
 import { type GameState, GameError, countCards, topCard } from "./engine.js";
 import { createRng } from "./rng.js";
 import { BOT_PROFILES } from "./bot.js";
-import { LAST_CARD_CATCH_MS, LAST_CARD_PROTECT_MS, MAX_PLAYERS } from "./rules.js";
+import { MAX_PLAYERS } from "./rules.js";
 import {
   AUTOPILOT_DELAY_MS,
   type Session,
@@ -257,35 +257,35 @@ describe("autopilot for bots and disconnected players", () => {
     expect(autopilotDueAt(back)).toBeNull();
   });
 
-  it("a human's missed declaration simply expires when nobody catches it", () => {
+  it("a human's missed declaration is never penalized unless someone catches it", () => {
     const red7 = num("red", 7);
     const human = seated(["human", "human"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
     const after = act(human, { type: "play", playerId: "p0", cardId: red7.id }, ctx(1000));
-    const expiry = 1000 + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS;
-    expect(after.game!.pendingLastCards).toEqual([{ playerId: "p0", protectedUntil: 1000 + LAST_CARD_PROTECT_MS, expiresAt: expiry }]);
-    expect(nextWakeAt(after)).toBe(expiry);
-    const expired = tick(after, ctx(expiry));
-    expect(expired.game!.pendingLastCards).toHaveLength(0);
-    expect(expired.game!.players[0]!.hand).toHaveLength(1);
+    expect(after.game!.pendingLastCards).toEqual([{ playerId: "p0", since: 1000 }]);
+    expect(nextWakeAt(after)).toBeNull(); // nothing is scheduled: no timer, no automatic penalty
+    const later = tick(after, ctx(10 * 60_000));
+    expect(later.game!.players[0]!.hand).toHaveLength(1);
+    const caught = act(later, { type: "catchLastCard", playerId: "p1", targetId: "p0" }, ctx(10 * 60_000));
+    expect(caught.game!.players[0]!.hand).toHaveLength(3);
   });
 
-  it("a hard bot catches an undeclared human, but never during the protected period", () => {
+  it("a hard bot catches an undeclared human, but only after a human-like delay", () => {
     const red7 = num("red", 7);
     // rng 0: the bot always decides to catch, at the earliest moment its profile allows.
-    const zero = { rng: () => 0, now: 1000 };
     const s = seated(["human", "hard"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
-    const after = act(s, { type: "play", playerId: "p0", cardId: red7.id }, zero);
+    const after = act(s, { type: "play", playerId: "p0", cardId: red7.id }, { rng: () => 0, now: 1000 });
     const reaction = after.reactions!.find((r) => r.kind === "catch")!;
-    expect(reaction.at).toBeGreaterThanOrEqual(1000 + LAST_CARD_PROTECT_MS);
+    expect(reaction.at).toBe(1000 + BOT_PROFILES.hard.catchDelay[0]);
+    expect(BOT_PROFILES.hard.catchDelay[0]).toBeGreaterThanOrEqual(1000);
     expect(nextWakeAt(after)).toBeLessThanOrEqual(reaction.at);
-    const before = tick(after, ctx(1000 + LAST_CARD_PROTECT_MS - 1));
+    const before = tick(after, ctx(reaction.at - 1));
     expect(before.game!.players[0]!.hand).toHaveLength(1);
     const caught = tick(after, ctx(reaction.at));
     expect(caught.game!.players[0]!.hand).toHaveLength(3);
     expect(caught.game!.lastCatch).toMatchObject({ catcherId: "p1", targetId: "p0" });
   });
 
-  it("a human who declares in the protected period beats the bot's catch", () => {
+  it("a human who declares before the bot reacts is safe", () => {
     const red7 = num("red", 7);
     const s = seated(["human", "hard"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
     const after = act(s, { type: "play", playerId: "p0", cardId: red7.id }, { rng: () => 0, now: 1000 });
@@ -312,10 +312,9 @@ describe("autopilot for bots and disconnected players", () => {
     // Did not declare with the play; rng 0.5 makes the easy bot plan a slow declaration.
     const after = act(s, { type: "play", playerId: "p0", cardId: red7.id, declareLastCard: false }, { rng: () => 0.5, now: 1000 });
     const decl = after.reactions!.find((r) => r.kind === "declare")!;
-    const protectEnd = 1000 + LAST_CARD_PROTECT_MS;
-    expect(decl.at).toBeGreaterThan(protectEnd);
-    // The human catches right as protection ends, before the bot's declaration time.
-    const caught = act(after, { type: "catchLastCard", playerId: "p1", targetId: "p0" }, ctx(protectEnd));
+    expect(decl.at).toBeGreaterThan(1500);
+    // The human catches before the bot's declaration time.
+    const caught = act(after, { type: "catchLastCard", playerId: "p1", targetId: "p0" }, ctx(1500));
     expect(caught.game!.players[0]!.hand).toHaveLength(3);
     const latePress = tick(caught, ctx(decl.at)); // the bot's declaration now finds nothing to do
     expect(latePress.game!.players[0]!.hand).toHaveLength(3);
@@ -329,7 +328,7 @@ describe("autopilot for bots and disconnected players", () => {
     const think = next.nextMoveDelayMs!;
     expect(think).toBeGreaterThanOrEqual(BOT_PROFILES.easy.turnDelay[0]);
     expect(think).toBeLessThanOrEqual(BOT_PROFILES.easy.turnDelay[1]);
-    const candidates = [1000 + think, 1000 + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS, ...next.reactions!.map((r) => r.at)];
+    const candidates = [1000 + think, ...next.reactions!.map((r) => r.at)];
     expect(nextWakeAt(next)).toBe(Math.min(...candidates));
     expect(nextWakeAt(endRound(next))).toBeNull();
   });

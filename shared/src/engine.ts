@@ -2,8 +2,6 @@ import { type Card, type Color, buildDeck, deckCopiesFor, drawValue, isColor, is
 import { type Rng, shuffle } from "./rng.js";
 import {
   HAND_SIZE,
-  LAST_CARD_CATCH_MS,
-  LAST_CARD_PROTECT_MS,
   LAST_CARD_PENALTY,
   MAX_PLAYERS,
   MIN_PLAYERS,
@@ -22,9 +20,7 @@ export interface PlayerState {
 export interface PendingLastCard {
   playerId: string;
   /** Until this time only the player may act (declare). Catches are refused. */
-  protectedUntil: number;
-  /** From protectedUntil until this time, other active players may catch them. */
-  expiresAt: number;
+  since: number;
 }
 
 /** Public record of the most recent successful catch, for brief on-table feedback. */
@@ -80,7 +76,7 @@ export type Action =
       /** Same as pressing Last card just before playing. */
       declareLastCard?: boolean;
     }
-  /** Catch an opponent who reached one card without declaring, after their protected period. */
+  /** Catch an opponent who holds one card and has not declared it. */
   | { type: "catchLastCard"; playerId: string; targetId: string }
   /** Takes the draw stack if there is one (ending the turn); otherwise draws exactly one card. */
   | { type: "draw"; playerId: string }
@@ -107,8 +103,7 @@ export type GameErrorCode =
   | "target_required"
   | "invalid_target"
   | "cannot_call_last_card"
-  | "catch_not_available"
-  | "catch_too_early";
+  | "catch_not_available";
 
 export class GameError extends Error {
   readonly code: GameErrorCode;
@@ -228,7 +223,7 @@ export function applyAction(state: GameState, action: Action, ctx: ActionContext
   const s = cloneState(state);
 
   if (action.type === "tick") {
-    applyTick(s, ctx);
+    applyTick(s);
     return s;
   }
   if (s.winnerId) throw new GameError("round_over");
@@ -247,6 +242,7 @@ export function applyAction(state: GameState, action: Action, ctx: ActionContext
       applyCatch(s, action.playerId, action.targetId, ctx);
       break;
   }
+  dropIneligible(s);
   return s;
 }
 
@@ -383,7 +379,6 @@ function applyCallLastCard(s: GameState, playerId: string, now: number): void {
   const player = s.players[index];
   if (!player || player.eliminated) throw new GameError("unknown_player");
 
-  dropExpired(s, now);
   const pending = s.pendingLastCards.findIndex((p) => p.playerId === playerId);
   if (pending !== -1) {
     // Declared before anyone caught them: safe for the rest of this card.
@@ -408,13 +403,11 @@ function applyCatch(s: GameState, catcherId: string, targetId: string, ctx: Acti
   const catcher = s.players.find((p) => p.id === catcherId);
   if (!catcher || catcher.eliminated) throw new GameError("unknown_player");
   if (catcherId === targetId) throw new GameError("invalid_target");
-  dropExpired(s, ctx.now);
   const pending = s.pendingLastCards.find((p) => p.playerId === targetId);
   const target = s.players.find((p) => p.id === targetId);
   if (!pending || !target || target.eliminated || target.hand.length !== 1) {
     throw new GameError("catch_not_available");
   }
-  if (ctx.now < pending.protectedUntil) throw new GameError("catch_too_early");
 
   s.pendingLastCards = s.pendingLastCards.filter((p) => p.playerId !== targetId);
   giveCards(s, target, LAST_CARD_PENALTY, ctx.rng);
@@ -422,20 +415,23 @@ function applyCatch(s: GameState, catcherId: string, targetId: string, ctx: Acti
   checkOverload(s, s.players.indexOf(target), ctx);
 }
 
-/** Ends catch windows that have run out. Missing a declaration costs nothing once it expires. */
-function applyTick(s: GameState, ctx: ActionContext): void {
+/** Nothing is ever penalized automatically: a tick only tidies up. */
+function applyTick(s: GameState): void {
+  dropIneligible(s);
+}
+
+/**
+ * A player stays catchable for as long as they hold exactly one undeclared card. They
+ * stop being catchable once they declare, pick up cards, are eliminated, or the round ends.
+ */
+function dropIneligible(s: GameState): void {
   if (s.winnerId) {
     s.pendingLastCards = [];
     return;
   }
-  dropExpired(s, ctx.now);
-}
-
-function dropExpired(s: GameState, now: number): void {
   s.pendingLastCards = s.pendingLastCards.filter((p) => {
     const player = s.players.find((x) => x.id === p.playerId);
-    // Entries saved by an older version have no expiresAt: drop them too.
-    return typeof p.expiresAt === "number" && p.expiresAt > now && !!player && !player.eliminated && player.hand.length === 1;
+    return !!player && !player.eliminated && player.hand.length === 1;
   });
 }
 
@@ -463,11 +459,7 @@ function noteLastCard(s: GameState, player: PlayerState, now: number): void {
     // An advance declaration (made holding two cards) takes effect now.
     s.lastDeclare = { playerId: player.id, at: now };
   } else if (player.hand.length === 1) {
-    s.pendingLastCards.push({
-      playerId: player.id,
-      protectedUntil: now + LAST_CARD_PROTECT_MS,
-      expiresAt: now + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS,
-    });
+    s.pendingLastCards.push({ playerId: player.id, since: now });
   }
 }
 

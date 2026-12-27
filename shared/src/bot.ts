@@ -19,7 +19,7 @@ export interface ReactionProfile {
   declareDelay: readonly [number, number];
   /** Tries to catch an opponent who has not declared. */
   catchChance: number;
-  /** Delay after the protected period ends. */
+  /** Delay after the opponent reaches one card. Never instant, so people can react first. */
   catchDelay: readonly [number, number];
   /** Thinking time before a normal move. */
   turnDelay: readonly [number, number];
@@ -31,7 +31,7 @@ export const BOT_PROFILES: Record<Difficulty, ReactionProfile> = {
     declare: 0.6,
     declareDelay: [600, 2800],
     catchChance: 0.3,
-    catchDelay: [700, 2800],
+    catchDelay: [2200, 5000],
     turnDelay: [1100, 2100],
   },
   hard: {
@@ -39,7 +39,7 @@ export const BOT_PROFILES: Record<Difficulty, ReactionProfile> = {
     declare: 0.97,
     declareDelay: [350, 1200],
     catchChance: 0.85,
-    catchDelay: [150, 1000],
+    catchDelay: [1300, 2600],
     turnDelay: [750, 1350],
   },
 };

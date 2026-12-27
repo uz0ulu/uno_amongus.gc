@@ -11,7 +11,7 @@ import {
   topCard,
 } from "./engine.js";
 import { createRng } from "./rng.js";
-import { LAST_CARD_CATCH_MS, LAST_CARD_PROTECT_MS, OVERLOAD_THRESHOLD, canPlayCard } from "./rules.js";
+import { OVERLOAD_THRESHOLD, canPlayCard } from "./rules.js";
 import { blues, checkInvariants, colored, ctx, makeState, num, wild } from "./testing.js";
 
 type PlayExtras = Omit<Extract<Action, { type: "play" }>, "type" | "playerId" | "cardId">;
@@ -23,7 +23,7 @@ const callLast = (s: GameState, playerId: string) => applyAction(s, { type: "cal
 const tick = (s: GameState, now: number) => applyAction(s, { type: "tick" }, ctx(now));
 const catchLast = (s: GameState, playerId: string, targetId: string, now: number) =>
   applyAction(s, { type: "catchLastCard", playerId, targetId }, ctx(now));
-const window = (at: number) => ({ protectedUntil: at + LAST_CARD_PROTECT_MS, expiresAt: at + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS });
+const window = (at: number) => ({ since: at });
 const hand = (s: GameState, i: number) => s.players[i]!.hand;
 
 function expectError(fn: () => unknown, code: string) {
@@ -674,73 +674,76 @@ describe("Last card", () => {
     const hands = [[red7, num("blue", 1)], ...Array.from({ length: players - 1 }, () => spare())];
     return play(makeState({ hands }), "p0", red7.id, {}, at);
   };
-  const protectEnd = 1000 + LAST_CARD_PROTECT_MS;
-  const expiry = protectEnd + LAST_CARD_CATCH_MS;
-
-  it("is protected for 1.5 s: catches are refused, only the owner can act", () => {
+  it("is catchable immediately: no protected period", () => {
     const s = oneLeft();
-    expect(s.pendingLastCards).toEqual([{ playerId: "p0", ...window(1000) }]);
-    expectError(() => catchLast(s, "p1", "p0", 1000), "catch_too_early");
-    expectError(() => catchLast(s, "p1", "p0", protectEnd - 1), "catch_too_early");
-    expect(hand(s, 0)).toHaveLength(1); // a refused catch changes nothing
-  });
-
-  it("a catch in the next 3 s costs the target exactly 2 cards", () => {
-    const s = oneLeft();
-    const caught = catchLast(s, "p1", "p0", protectEnd);
+    expect(s.pendingLastCards).toEqual([{ playerId: "p0", since: 1000 }]);
+    const caught = catchLast(s, "p1", "p0", 1000);
     expect(hand(caught, 0)).toHaveLength(3);
     expect(caught.pendingLastCards).toHaveLength(0);
-    expect(caught.lastCatch).toEqual({ catcherId: "p1", targetId: "p0", at: protectEnd });
+    expect(caught.lastCatch).toEqual({ catcherId: "p1", targetId: "p0", at: 1000 });
     expect(caught.turn).toBe(s.turn); // catching never changes whose turn it is
     checkInvariants(caught);
-    const late = catchLast(s, "p2", "p0", expiry - 1);
-    expect(hand(late, 0)).toHaveLength(3);
+  });
+
+  it("never expires and never penalizes by itself", () => {
+    const s = oneLeft();
+    const later = tick(s, 10 * 60_000);
+    expect(later.pendingLastCards).toHaveLength(1);
+    expect(hand(later, 0)).toHaveLength(1);
+    expect(hand(catchLast(later, "p1", "p0", 10 * 60_000), 0)).toHaveLength(3);
+  });
+
+  it("stays catchable through other players' turns until the target declares", () => {
+    const red7 = num("red", 7);
+    const red8 = num("red", 8);
+    const s0 = makeState({ hands: [[red7, num("blue", 1)], [red8, ...spare()], spare()] });
+    const s1 = play(s0, "p0", red7.id, {}, 1000);
+    const s2 = play(s1, "p1", red8.id, {}, 60_000);
+    expect(s2.pendingLastCards.map((p) => p.playerId)).toEqual(["p0"]);
+    expect(hand(catchLast(s2, "p2", "p0", 120_000), 0)).toHaveLength(3);
+    const declared = applyAction(s2, { type: "callLastCard", playerId: "p0" }, ctx(120_000));
+    expectError(() => catchLast(declared, "p2", "p0", 120_001), "catch_not_available");
   });
 
   it("simultaneous catches: only the first one counts", () => {
-    const s = catchLast(oneLeft(), "p1", "p0", protectEnd + 10);
-    expectError(() => catchLast(s, "p2", "p0", protectEnd + 10), "catch_not_available");
+    const s = catchLast(oneLeft(), "p1", "p0", 1010);
+    expectError(() => catchLast(s, "p2", "p0", 1010), "catch_not_available");
     expect(hand(s, 0)).toHaveLength(3);
   });
 
-  it("a declaration that lands first beats a catch", () => {
-    const declared = applyAction(oneLeft(), { type: "callLastCard", playerId: "p0" }, ctx(protectEnd + 5));
-    expect(declared.lastDeclare).toEqual({ playerId: "p0", at: protectEnd + 5 });
-    expectError(() => catchLast(declared, "p1", "p0", protectEnd + 5), "catch_not_available");
-  });
-
-  it("expires after 4.5 s with no penalty", () => {
-    const s = oneLeft();
-    expectError(() => catchLast(s, "p1", "p0", expiry), "catch_not_available");
-    const t = tick(s, expiry);
-    expect(t.pendingLastCards).toHaveLength(0);
-    expect(hand(t, 0)).toHaveLength(1);
-    expect(tick(s, expiry - 1).pendingLastCards).toHaveLength(1);
+  it("a declaration that lands first beats a catch, and vice versa", () => {
+    const declared = applyAction(oneLeft(), { type: "callLastCard", playerId: "p0" }, ctx(1005));
+    expect(declared.lastDeclare).toEqual({ playerId: "p0", at: 1005 });
+    expectError(() => catchLast(declared, "p1", "p0", 1005), "catch_not_available");
+    const caught = catchLast(oneLeft(), "p1", "p0", 1005);
+    // Three cards now: the late press is refused, and nothing is drawn twice.
+    expectError(() => applyAction(caught, { type: "callLastCard", playerId: "p0" }, ctx(1006)), "cannot_call_last_card");
+    expect(hand(caught, 0)).toHaveLength(3);
   });
 
   it("refuses catching yourself, eliminated catchers and players with more cards", () => {
     const s = oneLeft();
-    expectError(() => catchLast(s, "p0", "p0", protectEnd), "invalid_target");
-    expectError(() => catchLast(s, "p1", "p2", protectEnd), "catch_not_available");
+    expectError(() => catchLast(s, "p0", "p0", 2000), "invalid_target");
+    expectError(() => catchLast(s, "p1", "p2", 2000), "catch_not_available");
     const out = structuredClone(s);
     out.players[1]!.eliminated = true;
-    expectError(() => catchLast(out, "p1", "p0", protectEnd), "unknown_player");
+    expectError(() => catchLast(out, "p1", "p0", 2000), "unknown_player");
   });
 
   it("no catches once the round is over", () => {
     const s = structuredClone(oneLeft());
     s.winnerId = "p2";
-    expectError(() => catchLast(s, "p1", "p0", protectEnd), "round_over");
-    expect(tick(s, protectEnd).pendingLastCards).toHaveLength(0);
+    expectError(() => catchLast(s, "p1", "p0", 2000), "round_over");
+    expect(tick(s, 2000).pendingLastCards).toHaveLength(0);
   });
 
-  it("is safe when pressed during the grace period, even off-turn", () => {
+  it("is safe once declared, even off-turn", () => {
     const red7 = num("red", 7);
     const s = play(makeState({ hands: [[red7, num("blue", 1)], spare()] }), "p0", red7.id, {}, 1000);
     const called = callLast(s, "p0");
     expect(called.pendingLastCards).toHaveLength(0);
     expect(hand(tick(called, 99_999), 0)).toHaveLength(1);
-    expectError(() => catchLast(called, "p1", "p0", 1000 + LAST_CARD_PROTECT_MS), "catch_not_available");
+    expectError(() => catchLast(called, "p1", "p0", 2500), "catch_not_available");
   });
 
   it("can be pressed before playing the second-to-last card", () => {
@@ -792,9 +795,8 @@ describe("Last card", () => {
     const s1 = play(s0, "p0", a.id, {}, 1000);
     const s2 = play(s1, "p1", b.id, {}, 2000);
     expect(s2.pendingLastCards.map((p) => p.playerId)).toEqual(["p0", "p1"]);
-    const t = tick(s2, 1000 + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS);
-    expect(t.pendingLastCards.map((p) => p.playerId)).toEqual(["p1"]);
-    const caught = catchLast(s2, "p2", "p1", 2000 + LAST_CARD_PROTECT_MS);
+    expect(tick(s2, 99_999).pendingLastCards.map((p) => p.playerId)).toEqual(["p0", "p1"]);
+    const caught = catchLast(s2, "p2", "p1", 2500);
     expect(hand(caught, 1)).toHaveLength(3);
     expect(hand(caught, 0)).toHaveLength(1);
   });

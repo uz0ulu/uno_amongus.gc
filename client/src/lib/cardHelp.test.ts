@@ -2,8 +2,7 @@ import {
   COLORS,
   type Card,
   type CardKind,
-  LAST_CARD_CATCH_MS,
-  LAST_CARD_PROTECT_MS,
+  LAST_CARD_PENALTY,
   OVERLOAD_THRESHOLD,
   canPlayCard,
   drawValue,
@@ -64,8 +63,9 @@ describe("card instructions match the engine", () => {
   });
 
   it("FAQ numbers come from the rule constants", () => {
-    expect(LAST_CARD_RULES.protect).toContain(`${LAST_CARD_PROTECT_MS / 1000} seconds`);
-    expect(LAST_CARD_RULES.catch).toContain(`${LAST_CARD_CATCH_MS / 1000} seconds`);
+    expect(LAST_CARD_RULES.catch).toContain(`draw ${LAST_CARD_PENALTY} cards`);
+    expect(LAST_CARD_RULES.window).toContain("no time limit");
+    expect(JSON.stringify(LAST_CARD_RULES)).not.toMatch(/1\.5|protected|seconds/);
     expect(OUT_RULES.overload).toContain(`${OVERLOAD_THRESHOLD} cards`);
   });
 });

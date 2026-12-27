@@ -1,9 +1,7 @@
 import {
   type Card,
   type CardKind,
-  LAST_CARD_CATCH_MS,
   LAST_CARD_PENALTY,
-  LAST_CARD_PROTECT_MS,
   OVERLOAD_THRESHOLD,
   drawValue,
 } from "@gc/shared";
@@ -210,9 +208,9 @@ export const TURN_RULES = {
 export const LAST_CARD_RULES = {
   declare:
     "When you’re down to one card, press My Last Card. You can also press it early, on your turn while holding two cards; it takes effect when you reach one.",
-  protect: `For the first ${LAST_CARD_PROTECT_MS / 1000} seconds after you reach one card, only you can act. Nobody can catch you yet, and nobody can pick you in advance.`,
-  catch: `Then, for ${LAST_CARD_CATCH_MS / 1000} seconds, if you haven’t declared, any other active player can press Catch Last Card and choose you. The first catch to reach the server makes you draw ${LAST_CARD_PENALTY} cards; later ones do nothing.`,
-  expire: `After ${(LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS) / 1000} seconds in total the chance is gone, with no penalty. Declaring before anyone catches you also ends it.`,
+  catch: `Catch Last Card is available all game. Press it to see every opponent holding exactly one card who hasn’t declared, then choose one. If you choose first, they draw ${LAST_CARD_PENALTY} cards. If nobody qualifies, you’ll see a short message instead.`,
+  window: "You stay catchable for as long as you hold one undeclared card: until you declare, pick up cards, or the round ends. There’s no time limit, and nobody is ever penalized automatically; only a catch costs cards.",
+  order: "Declarations and catches count in the order the server receives them. If you declare first, you’re safe; if someone catches you first, you draw 2. Later presses do nothing. Bots take a moment to react, like people.",
 };
 
 export const OUT_RULES = {
