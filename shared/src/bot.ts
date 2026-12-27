@@ -1,0 +1,133 @@
+import { COLORS, type Card, type Color, drawValue, isWild } from "./cards.js";
+import type { Action } from "./engine.js";
+import type { Rng } from "./rng.js";
+import { canPlayCard } from "./rules.js";
+import { type PlayerView, nextSeatInView } from "./view.js";
+
+export type Difficulty = "easy" | "hard";
+
+/** Easy bots sometimes forget to press Last card. */
+export const EASY_BOT_LAST_CARD_CHANCE = 0.75;
+
+/**
+ * Picks the move for the player whose view this is. Bots, and the autopilot
+ * that covers a timed-out or disconnected player, only ever get a PlayerView.
+ * Returns null when it is not this player's turn or the round is over.
+ */
+export function chooseBotAction(view: PlayerView, difficulty: Difficulty, rng: Rng): Action | null {
+  if (view.winnerId !== null || view.turnPlayerId !== view.you) return null;
+
+  if (view.forcedCardId !== null) {
+    const forced = view.hand.find((c) => c.id === view.forcedCardId);
+    if (forced) return playAction(view, forced, difficulty, rng);
+  }
+
+  const legal = view.hand.filter((c) => canPlayCard(view, c));
+  if (legal.length === 0) return { type: "draw", playerId: view.you };
+
+  const card = difficulty === "easy" ? pick(legal, rng) : bestCard(view, legal);
+  return playAction(view, card, difficulty, rng);
+}
+
+/** Whether a bot presses Last card during its grace period. */
+export function botCallsLastCard(view: PlayerView, difficulty: Difficulty, rng: Rng): boolean {
+  if (!view.pendingLastCards.some((p) => p.playerId === view.you)) return false;
+  return difficulty === "hard" || rng() < EASY_BOT_LAST_CARD_CHANCE;
+}
+
+function playAction(view: PlayerView, card: Card, difficulty: Difficulty, rng: Rng): Action {
+  const action: Extract<Action, { type: "play" }> = { type: "play", playerId: view.you, cardId: card.id };
+  const rest = view.hand.filter((c) => c.id !== card.id);
+
+  if (isWild(card)) {
+    action.color = difficulty === "easy" ? pick(COLORS, rng) : favoriteColor(rest, view.currentColor);
+  }
+  if (card.kind === "relay" && view.stack === 0) {
+    const target = chooseTarget(view, difficulty, rng);
+    if (target) action.targetId = target;
+  }
+
+  const left = card.kind === "sweep" ? rest.filter((c) => c.color !== card.color).length : rest.length;
+  if (left === 1) {
+    action.declareLastCard = difficulty === "hard" || rng() < EASY_BOT_LAST_CARD_CHANCE;
+  }
+  return action;
+}
+
+/** Hard bot: score each legal card and play the best; ties go to hand order. */
+function bestCard(view: PlayerView, legal: Card[]): Card {
+  let best = legal[0]!;
+  let bestScore = -Infinity;
+  for (const card of legal) {
+    const score = view.stack > 0 ? stackScore(card) : normalScore(view, card);
+    if (score > bestScore) {
+      best = card;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/** Facing a stack: pass it on with the smallest draw card, else Relay, else Shield. */
+function stackScore(card: Card): number {
+  const value = drawValue(card);
+  if (value > 0) return 100 - value;
+  if (card.kind === "relay") return 50;
+  if (card.kind === "shield") return 40;
+  return -1;
+}
+
+function normalScore(view: PlayerView, card: Card): number {
+  const next = nextSeatInView(view, view.you);
+  const threat = next.cardCount <= 2;
+  const sameColor = card.color === null ? 0 : view.hand.filter((c) => c.color === card.color).length;
+
+  switch (card.kind) {
+    case "number":
+      return 10 + sameColor;
+    case "skip":
+    case "reverse":
+      return 12 + (threat ? 20 : 0);
+    case "draw2":
+    case "draw4":
+      return 6 + (threat ? 25 : 0);
+    case "sweep":
+      return 10 + 8 * (sameColor - 1);
+    case "shield":
+      return 4;
+    case "relay":
+      return 2;
+    case "wild":
+      return 1;
+    case "recoil4":
+    case "surge6":
+    case "avalanche10":
+      return threat ? 30 : 0;
+  }
+}
+
+/** The color the bot holds most of; keeps the current color on a tie or an empty hand. */
+function favoriteColor(hand: Card[], current: Color): Color {
+  let best = current;
+  let bestCount = hand.filter((c) => c.color === current).length;
+  for (const color of COLORS) {
+    const count = hand.filter((c) => c.color === color).length;
+    if (count > bestCount) {
+      best = color;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
+function chooseTarget(view: PlayerView, difficulty: Difficulty, rng: Rng): string | null {
+  const others = view.seats.filter((s) => s.id !== view.you && !s.eliminated);
+  if (others.length === 0) return null;
+  if (difficulty === "easy") return pick(others, rng).id;
+  // Hard: swap with the opponent closest to winning, to disrupt their hand.
+  return others.reduce((a, b) => (b.cardCount < a.cardCount ? b : a)).id;
+}
+
+function pick<T>(items: readonly T[], rng: Rng): T {
+  return items[Math.floor(rng() * items.length)]!;
+}

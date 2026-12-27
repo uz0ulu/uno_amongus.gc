@@ -7,3 +7,7 @@ data/
 *.sqlite
 *.sqlite-journal
 .DS_Store
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.pdf

@@ -1,0 +1,308 @@
+/**
+ * A room's game across rounds: seats, settings, session wins, turn timer and
+ * the autopilot that plays for bots, timed-out players and disconnected ones.
+ * Pure and JSON-serializable like the engine, so the server can persist it to
+ * SQLite and drive it with a single timer (see nextWakeAt).
+ */
+import { type Difficulty, botCallsLastCard, chooseBotAction } from "./bot.js";
+import { type Action, type ActionContext, type GameState, applyAction, createGame } from "./engine.js";
+import { MAX_PLAYERS, MIN_PLAYERS } from "./rules.js";
+import { type PlayerView, spectatorView, viewFor } from "./view.js";
+
+export const TURN_TIMER_CHOICES = [0, 15, 30, 60] as const;
+export type TurnTimerSeconds = (typeof TURN_TIMER_CHOICES)[number];
+
+/** Pause before a bot (or the autopilot for a disconnected player) moves, so people can follow. */
+export const AUTOPILOT_DELAY_MS = 900;
+
+export interface Seat {
+  id: string;
+  name: string;
+  isBot: boolean;
+  /** Bots only; humans on autopilot use the room's setting. */
+  difficulty: Difficulty | null;
+  connected: boolean;
+  wins: number;
+}
+
+export interface SessionSettings {
+  /** 0 = off. */
+  turnTimer: TurnTimerSeconds;
+  /** Used for new bots and for the autopilot covering a human. */
+  botDifficulty: Difficulty;
+}
+
+export interface Session {
+  /** Seat order for the current/next round. */
+  seats: Seat[];
+  /** Joined during a round; seated when the next one starts. */
+  waiting: Seat[];
+  settings: SessionSettings;
+  /** Number of rounds started. */
+  round: number;
+  game: GameState | null;
+  turnStartedAt: number;
+  lastActionAt: number;
+  lastWinnerId: string | null;
+}
+
+export type SessionErrorCode =
+  | "room_full"
+  | "duplicate_player"
+  | "unknown_player"
+  | "round_in_progress"
+  | "not_enough_players"
+  | "no_round"
+  | "invalid_setting";
+
+export class SessionError extends Error {
+  readonly code: SessionErrorCode;
+  constructor(code: SessionErrorCode) {
+    super(code);
+    this.name = "SessionError";
+    this.code = code;
+  }
+}
+
+export interface NewSeat {
+  id: string;
+  name: string;
+  isBot?: boolean;
+  difficulty?: Difficulty;
+}
+
+export function createSession(settings: Partial<SessionSettings> = {}): Session {
+  return {
+    seats: [],
+    waiting: [],
+    settings: { turnTimer: 0, botDifficulty: "easy", ...settings },
+    round: 0,
+    game: null,
+    turnStartedAt: 0,
+    lastActionAt: 0,
+    lastWinnerId: null,
+  };
+}
+
+export function roundInProgress(session: Session): boolean {
+  return session.game !== null && session.game.winnerId === null;
+}
+
+export function findSeat(session: Session, id: string): Seat | undefined {
+  return session.seats.find((s) => s.id === id) ?? session.waiting.find((s) => s.id === id);
+}
+
+// ---------------------------------------------------------------------------
+// Lobby
+
+export function addPlayer(session: Session, newSeat: NewSeat): Session {
+  const s = clone(session);
+  if (findSeat(s, newSeat.id)) throw new SessionError("duplicate_player");
+  if (s.seats.length + s.waiting.length >= MAX_PLAYERS) throw new SessionError("room_full");
+  const isBot = newSeat.isBot ?? false;
+  const seat: Seat = {
+    id: newSeat.id,
+    name: newSeat.name,
+    isBot,
+    difficulty: isBot ? (newSeat.difficulty ?? s.settings.botDifficulty) : null,
+    connected: true,
+    wins: 0,
+  };
+  (roundInProgress(s) ? s.waiting : s.seats).push(seat);
+  return s;
+}
+
+/** Leaves the room between rounds. During a round the seat stays, on autopilot. */
+export function removePlayer(session: Session, id: string, now: number): Session {
+  const s = clone(session);
+  if (!findSeat(s, id)) throw new SessionError("unknown_player");
+  s.waiting = s.waiting.filter((seat) => seat.id !== id);
+  if (roundInProgress(s) && s.game!.players.some((p) => p.id === id)) {
+    return setConnectedIn(s, id, false, now);
+  }
+  s.seats = s.seats.filter((seat) => seat.id !== id);
+  return s;
+}
+
+export function setConnected(session: Session, id: string, connected: boolean, now: number): Session {
+  const s = clone(session);
+  if (!findSeat(s, id)) throw new SessionError("unknown_player");
+  return setConnectedIn(s, id, connected, now);
+}
+
+function setConnectedIn(s: Session, id: string, connected: boolean, now: number): Session {
+  const seat = findSeat(s, id)!;
+  if (seat.connected !== connected) {
+    seat.connected = connected;
+    // The autopilot delay counts from the disconnect, not from the last move.
+    if (!connected) s.lastActionAt = now;
+  }
+  return s;
+}
+
+export function updateSettings(session: Session, changes: Partial<SessionSettings>): Session {
+  if (changes.turnTimer !== undefined && !TURN_TIMER_CHOICES.includes(changes.turnTimer)) {
+    throw new SessionError("invalid_setting");
+  }
+  if (changes.botDifficulty !== undefined && !["easy", "hard"].includes(changes.botDifficulty)) {
+    throw new SessionError("invalid_setting");
+  }
+  const s = clone(session);
+  s.settings = { ...s.settings, ...changes };
+  // Changing the room's bot difficulty applies to bots already seated, as in the lobby design.
+  if (changes.botDifficulty !== undefined) {
+    for (const seat of [...s.seats, ...s.waiting]) if (seat.isBot) seat.difficulty = changes.botDifficulty;
+  }
+  return s;
+}
+
+// ---------------------------------------------------------------------------
+// Rounds
+
+export function startRound(session: Session, ctx: ActionContext): Session {
+  if (roundInProgress(session)) throw new SessionError("round_in_progress");
+  const s = clone(session);
+  s.seats.push(...s.waiting);
+  s.waiting = [];
+  if (s.seats.length < MIN_PLAYERS) throw new SessionError("not_enough_players");
+
+  s.game = createGame({
+    playerIds: s.seats.map((seat) => seat.id),
+    rng: ctx.rng,
+    startIndex: s.round % s.seats.length,
+  });
+  s.round++;
+  s.turnStartedAt = ctx.now;
+  s.lastActionAt = ctx.now;
+  return s;
+}
+
+/** Applies a player's (or the autopilot's) action and keeps timers and wins up to date. */
+export function act(session: Session, action: Action, ctx: ActionContext): Session {
+  if (!session.game) throw new SessionError("no_round");
+  const s = clone(session);
+  const before = s.game!;
+  let game = applyAction(before, action, ctx);
+  game = botsPressLastCard(s, game, ctx);
+
+  if (action.type !== "tick") s.lastActionAt = ctx.now;
+  if (game.turnSeq !== before.turnSeq) {
+    s.turnStartedAt = ctx.now;
+    s.lastActionAt = ctx.now;
+  }
+  if (before.winnerId === null && game.winnerId !== null) {
+    const winner = s.seats.find((seat) => seat.id === game.winnerId);
+    if (winner) winner.wins++;
+    s.lastWinnerId = game.winnerId;
+  }
+  s.game = game;
+  return s;
+}
+
+function botsPressLastCard(s: Session, game: GameState, ctx: ActionContext): GameState {
+  let next = game;
+  for (const pending of game.pendingLastCards) {
+    if (next.winnerId !== null) break;
+    const seat = s.seats.find((x) => x.id === pending.playerId);
+    if (!seat?.isBot) continue;
+    if (botCallsLastCard(viewFor(next, seat.id), seat.difficulty ?? "easy", ctx.rng)) {
+      next = applyAction(next, { type: "callLastCard", playerId: seat.id }, ctx);
+    }
+  }
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Timers and autopilot
+
+/** When the current human's turn timer runs out; null if the timer is off or no round is running. */
+export function turnDeadline(session: Session): number | null {
+  if (!roundInProgress(session) || session.settings.turnTimer === 0) return null;
+  return session.turnStartedAt + session.settings.turnTimer * 1000;
+}
+
+/** When the autopilot should play the current turn; null if it should wait for the player. */
+export function autopilotDueAt(session: Session): number | null {
+  if (!roundInProgress(session)) return null;
+  const game = session.game!;
+  const seat = session.seats.find((x) => x.id === game.players[game.turn]!.id);
+  if (!seat || seat.isBot || !seat.connected) return session.lastActionAt + AUTOPILOT_DELAY_MS;
+  return turnDeadline(session);
+}
+
+/** The next time tick() has something to do: an autopilot move or a Last card deadline. */
+export function nextWakeAt(session: Session): number | null {
+  if (!roundInProgress(session)) return null;
+  const times = session.game!.pendingLastCards.map((p) => p.deadline);
+  const due = autopilotDueAt(session);
+  if (due !== null) times.push(due);
+  return times.length ? Math.min(...times) : null;
+}
+
+/** Applies due Last card penalties, then plays one autopilot move if one is due. */
+export function tick(session: Session, ctx: ActionContext): Session {
+  if (!roundInProgress(session)) return session;
+  let s = session;
+  if (s.game!.pendingLastCards.some((p) => p.deadline <= ctx.now)) {
+    s = act(s, { type: "tick" }, ctx);
+  }
+  const due = autopilotDueAt(s);
+  if (due === null || due > ctx.now || !roundInProgress(s)) return s;
+
+  const game = s.game!;
+  const playerId = game.players[game.turn]!.id;
+  const seat = s.seats.find((x) => x.id === playerId);
+  const difficulty = seat?.isBot ? (seat.difficulty ?? "easy") : s.settings.botDifficulty;
+  const action = chooseBotAction(viewFor(game, playerId), difficulty, ctx.rng);
+  return action ? act(s, action, ctx) : s;
+}
+
+// ---------------------------------------------------------------------------
+// What clients see
+
+export interface SeatSummary {
+  id: string;
+  name: string;
+  isBot: boolean;
+  difficulty: Difficulty | null;
+  connected: boolean;
+  wins: number;
+}
+
+export interface SessionView {
+  you: string;
+  seats: SeatSummary[];
+  waiting: SeatSummary[];
+  settings: SessionSettings;
+  round: number;
+  turnDeadline: number | null;
+  lastWinnerId: string | null;
+  /** Your hand and the public table; null before the first round. No hand if you are waiting. */
+  game: PlayerView | null;
+}
+
+/** The only session data sent to a client. Never includes other hands or the draw pile. */
+export function sessionViewFor(session: Session, playerId: string): SessionView {
+  const summary = (seat: Seat): SeatSummary => ({ ...seat });
+  const game = session.game;
+  const seated = game?.players.some((p) => p.id === playerId) ?? false;
+  return {
+    you: playerId,
+    seats: session.seats.map(summary),
+    waiting: session.waiting.map(summary),
+    settings: { ...session.settings },
+    round: session.round,
+    turnDeadline: turnDeadline(session),
+    lastWinnerId: session.lastWinnerId,
+    game: game === null ? null : seated ? viewFor(game, playerId) : spectatorView(game),
+  };
+}
+
+/** Session wins, most first; ties keep seat order. */
+export function standings(session: Session): SeatSummary[] {
+  return [...session.seats].sort((a, b) => b.wins - a.wins).map((seat) => ({ ...seat }));
+}
+
+function clone(session: Session): Session {
+  return JSON.parse(JSON.stringify(session)) as Session;
+}

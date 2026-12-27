@@ -1,9 +1,11 @@
 /**
- * Seedable PRNG (mulberry32). The server stores the seed with each round so a
- * shuffle can be replayed after a restart and tests are deterministic.
+ * A random source returning numbers in [0, 1). The engine takes one per action
+ * and never stores it. The server passes a crypto-backed source (see
+ * server/src/secureRng.ts); createRng below is seeded and only for tests.
  */
 export type Rng = () => number;
 
+/** Deterministic PRNG (mulberry32). Not secure: use only in tests and simulations. */
 export function createRng(seed: number): Rng {
   let a = seed >>> 0;
   return () => {
@@ -13,10 +15,6 @@ export function createRng(seed: number): Rng {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-}
-
-export function randomSeed(): number {
-  return Math.floor(Math.random() * 0xffffffff);
 }
 
 /** Fisher–Yates shuffle; returns a new array. */
