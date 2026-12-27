@@ -106,7 +106,7 @@ export function Home({
           <>
             You’re invited.
             <br />
-            Join the game.
+            Join SpiteDeck.
           </>
         ) : (
           <>
@@ -116,7 +116,7 @@ export function Home({
           </>
         )}
       </h1>
-      <p className="muted lede">{inviteCode ? `Room ${inviteCode}` : "Play with friends. No app, no account."}</p>
+      <p className="muted lede">{inviteCode ? `SpiteDeck room ${inviteCode}` : "SpiteDeck: play with friends. No app, no account."}</p>
 
       <form
         className="stack"

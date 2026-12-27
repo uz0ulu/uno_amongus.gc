@@ -17,6 +17,8 @@ import {
   addPlayer,
   act,
   createSession,
+  DEFAULT_TURN_TIMER,
+  normalizeTurnTimer,
   generateRoomCode,
   isColor,
   nextWakeAt,
@@ -133,6 +135,9 @@ export class RoomManager {
     const reconnectBy = this.now() + RESTART_GRACE_MS;
     for (const stored of this.store.loadRooms()) {
       let session = stored.session;
+      // Rooms saved by older versions may hold a turn timer that is no longer offered.
+      const turnTimer = normalizeTurnTimer(session.settings?.turnTimer);
+      if (session.settings?.turnTimer !== turnTimer) session = { ...session, settings: { ...session.settings, turnTimer } };
       for (const seat of [...session.seats, ...session.waiting]) {
         if (!seat.isBot && seat.connected) session = setConnected(session, seat.id, false, reconnectBy);
       }
@@ -188,7 +193,7 @@ export class RoomManager {
     const playerId = newId();
     const token = newToken();
     const now = this.now();
-    const session = addPlayer(createSession(), { id: playerId, name });
+    const session = addPlayer(createSession({ turnTimer: DEFAULT_TURN_TIMER }), { id: playerId, name });
     const room: Room = { code, hostId: playerId, session, members: new Map(), createdAt: now };
     const member = this.newMember(code, playerId, name, sanitizeAvatar(avatarInput), false);
 

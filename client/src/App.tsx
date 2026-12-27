@@ -100,7 +100,10 @@ export function App() {
   const [dismissedRound, setDismissedRound] = useState<number | null>(null);
   const view = net.view;
   const wide = useWide();
+  // One chat for the whole room session: the history and whether it is expanded carry
+  // over between the lobby, the table and the results screen, and across rounds.
   const [chatOpen, setChatOpen] = useState(false);
+  const toggleChat = useCallback(() => setChatOpen((open) => !open), []);
 
   const updateProfile = useCallback((next: Profile) => {
     setProfile(next);
@@ -181,30 +184,44 @@ export function App() {
           clockOffset={net.clockOffset}
           chat={net.chat}
           chatOpen={chatOpen}
-          onToggleChat={() => setChatOpen((open) => !open)}
+          onToggleChat={toggleChat}
           onMenu={() => setSheet("menu")}
           dimmed={showResults}
           wide={wide}
         />
       ) : (
-        <Lobby view={view} onEditAvatar={() => setOverlay("avatar")} onHelp={() => setOverlay("help")} />
+        <Lobby
+          view={view}
+          onEditAvatar={() => setOverlay("avatar")}
+          onHelp={() => setOverlay("help")}
+          chat={net.chat}
+          bubbles={net.bubbles}
+          chatOpen={chatOpen}
+          onToggleChat={toggleChat}
+          wide={wide}
+        />
       )}
 
       {showResults && (
-        <Results view={view} onBackToLobby={() => setDismissedRound(view.session.round)} onHome={() => void getNet().leave()} />
+        <Results
+          view={view}
+          onBackToLobby={() => setDismissedRound(view.session.round)}
+          onHome={() => void getNet().leave()}
+          chat={net.chat}
+          bubbles={net.bubbles}
+          chatOpen={chatOpen}
+          onToggleChat={toggleChat}
+          wide={wide}
+        />
       )}
 
       {sheet === "menu" && (
         <Sheet title="Menu" subtitle={`Room ${view.code}`} onClose={() => setSheet(null)} className="sheet--compact">
           <Menu
-            onChat={
-              showTable
-                ? () => {
-                    setSheet(null);
-                    setChatOpen(true);
-                  }
-                : undefined
-            }
+            onChat={() => {
+              setSheet(null);
+              setChatOpen(true);
+            }}
             onHelp={() => {
               setSheet(null);
               setOverlay("help");

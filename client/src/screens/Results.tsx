@@ -1,18 +1,29 @@
-import type { RoomView } from "@gc/shared";
+import type { ChatMessage, RoomView } from "@gc/shared";
 import { useState } from "react";
 import { Avatar } from "../components/Avatar";
+import { RoomChat, RowBubble, useSideChat } from "../components/RoomChat";
 import { TrophyIcon } from "../components/ui";
-import { errorMessage, getNet } from "../lib/net";
+import { type Bubble, errorMessage, getNet } from "../lib/net";
 
 export function Results({
   view,
   onBackToLobby,
   onHome,
+  chat,
+  bubbles,
+  chatOpen,
+  onToggleChat,
+  wide,
 }: {
   view: RoomView;
   onBackToLobby: () => void;
   /** Leave the room for the main home screen (the round is over, so no bot is needed). */
   onHome: () => void;
+  chat: ChatMessage[];
+  bubbles: Bubble[];
+  chatOpen: boolean;
+  onToggleChat: () => void;
+  wide: boolean;
 }) {
   const net = getNet();
   const winnerId = view.session.game?.winnerId ?? null;
@@ -33,8 +44,11 @@ export function Results({
     setError(reply.ok ? null : errorMessage(reply.error));
   };
 
+  // On phones the expanded history opens above the input: the leaderboard shrinks and
+  // scrolls above it instead of being covered.
+  const side = useSideChat(wide, 420);
   return (
-    <div className="results-backdrop">
+    <div className={`results-backdrop ${chatOpen && side === null ? "results-backdrop--chat-open" : ""}`}>
       <section className="results" role="dialog" aria-modal="true" aria-labelledby="results-title">
         <div className="results__trophy" aria-hidden="true">
           <TrophyIcon size={64} />
@@ -56,6 +70,7 @@ export function Results({
                 {m.name}
                 {m.id === view.you && " (you)"}
                 {m.id === winnerId && <small>Round winner</small>}
+                <RowBubble bubble={bubbles.find((b) => b.playerId === m.id)} />
               </span>
               <span className="results__score">
                 <TrophyIcon size={20} />
@@ -76,6 +91,7 @@ export function Results({
           Return home
         </button>
       </section>
+      <RoomChat view={view} chat={chat} open={chatOpen} onToggle={onToggleChat} wide={wide} column={420} className="room-chat--results" />
     </div>
   );
 }

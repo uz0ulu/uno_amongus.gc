@@ -47,7 +47,7 @@ const cleanup = setInterval(() => manager.cleanupIdleRooms(), 60 * 60 * 1000);
 cleanup.unref();
 
 httpServer.listen(PORT, () => {
-  console.log(`Among Us GC server listening on :${PORT}`);
+  console.log(`SpiteDeck server listening on :${PORT}`);
 });
 
 function shutdown() {

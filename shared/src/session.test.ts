@@ -6,6 +6,10 @@ import { BOT_PROFILES } from "./bot.js";
 import { MAX_PLAYERS } from "./rules.js";
 import {
   AUTOPILOT_DELAY_MS,
+  DEFAULT_TURN_TIMER,
+  TURN_TIMER_CHOICES,
+  type TurnTimerSeconds,
+  normalizeTurnTimer,
   type Session,
   SessionError,
   act,
@@ -83,8 +87,9 @@ describe("lobby", () => {
 
   it("validates host settings and applies difficulty to seated bots", () => {
     const s = seated(["human", "easy"]);
-    expect(updateSettings(s, { turnTimer: 30 }).settings.turnTimer).toBe(30);
-    expectSessionError(() => updateSettings(s, { turnTimer: 20 as never }), "invalid_setting");
+    for (const t of [0, 7, 10, 15] as const) expect(updateSettings(s, { turnTimer: t }).settings.turnTimer).toBe(t);
+    // The old 30 and 60 second timers are no longer offered.
+    for (const t of [20, 30, 60]) expectSessionError(() => updateSettings(s, { turnTimer: t as never }), "invalid_setting");
     expectSessionError(() => updateSettings(s, { botDifficulty: "expert" as never }), "invalid_setting");
     const hard = updateSettings(s, { botDifficulty: "hard" });
     expect(hard.seats[1]!.difficulty).toBe("hard");
@@ -177,7 +182,7 @@ describe("session wins", () => {
 });
 
 describe("turn timer", () => {
-  const humanTurn = (timer: 0 | 15 | 30 | 60) =>
+  const humanTurn = (timer: TurnTimerSeconds) =>
     seated(["human", "human"], makeState({ hands: [[num("red", 1), ...blues(3)], blues(3)] }), {
       turnTimer: timer,
     });
@@ -215,6 +220,58 @@ describe("turn timer", () => {
     expect(after.game!.turnSeq).toBe(1);
     expect(topCard(after.game!).number).toBe(1);
     expect(after.turnStartedAt).toBe(15_000);
+  });
+
+  it("offers Off, 7, 10 and 15 seconds, with 10 as the default", () => {
+    expect(TURN_TIMER_CHOICES).toEqual([0, 7, 10, 15]);
+    expect(DEFAULT_TURN_TIMER).toBe(10);
+  });
+
+  it("maps timers saved by older versions to the closest choice, never failing", () => {
+    expect(normalizeTurnTimer(30)).toBe(15);
+    expect(normalizeTurnTimer(60)).toBe(15);
+    expect(normalizeTurnTimer(5)).toBe(7);
+    expect(normalizeTurnTimer(0)).toBe(0);
+    expect(normalizeTurnTimer(-4)).toBe(0);
+    for (const t of TURN_TIMER_CHOICES) expect(normalizeTurnTimer(t)).toBe(t);
+    for (const bad of [undefined, null, "30", Number.NaN, Number.POSITIVE_INFINITY, {}]) {
+      expect(normalizeTurnTimer(bad)).toBe(DEFAULT_TURN_TIMER);
+    }
+  });
+
+  for (const timer of [7, 10, 15] as const) {
+    it(`${timer} s: counts down from the turn start and hands an expired turn to a bot`, () => {
+      const s = humanTurn(timer);
+      expect(turnDeadline(s)).toBe(timer * 1000);
+      expect(sessionViewFor(s, "p0").turnDeadline).toBe(timer * 1000);
+      expect(tick(s, ctx(timer * 1000 - 1)).game!.turnSeq).toBe(0);
+      const after = tick(s, ctx(timer * 1000));
+      expect(after.game!.turnSeq).toBe(1);
+      expect(turnDeadline(after)).toBe(2 * timer * 1000);
+    });
+  }
+
+  it("drawing one card per press never restarts or extends the timer", () => {
+    const s = seated(
+      ["human", "human"],
+      makeState({ hands: [blues(3), blues(3)], draw: [num("blue", 1), num("blue", 2), num("blue", 4)] }),
+      { turnTimer: 10 },
+    );
+    let t = s;
+    for (const [i, at] of [2000, 4000, 6000].entries()) {
+      t = act(t, { type: "draw", playerId: "p0" }, ctx(at)); // no match: one card, same turn
+      expect(t.game!.players[0]!.hand).toHaveLength(4 + i);
+      expect(t.game!.turn).toBe(0);
+      expect(turnDeadline(t)).toBe(10_000);
+    }
+    // Past the deadline the autopilot finishes the turn (its moves are paced like a bot's).
+    expect(tick(t, ctx(9_999))).toEqual(t);
+    let at = 10_000;
+    while (t.game!.turn === 0 && at < 60_000) {
+      t = tick(t, ctx(at));
+      at += AUTOPILOT_DELAY_MS;
+    }
+    expect(t.game!.turn).toBe(1);
   });
 
   it("never expires when the timer is off", () => {

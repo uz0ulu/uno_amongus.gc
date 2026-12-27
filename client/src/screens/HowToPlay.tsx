@@ -40,7 +40,7 @@ export function HowToPlay({ onClose }: { onClose: () => void }) {
     <div className="screen how">
       <Header icon="close" onIcon={onClose} />
       <h1 className="title">How to play</h1>
-      <p className="muted subtitle">The rules, the cards and what every wild does.</p>
+      <p className="muted subtitle">SpiteDeck rules, the cards and what every wild does.</p>
 
       <nav className="how__toc" aria-label="Sections">
         <a href="#turn">Your turn</a>

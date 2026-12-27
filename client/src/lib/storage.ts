@@ -1,4 +1,4 @@
-import { type Avatar, DEFAULT_AVATAR, sanitizeAvatar } from "@gc/shared";
+import { type Avatar, DEFAULT_AVATAR, DEFAULT_TURN_TIMER, type TurnTimerSeconds, normalizeTurnTimer, sanitizeAvatar } from "@gc/shared";
 
 /** Saved on this phone: the player's profile and the seat they can resume. */
 const PROFILE_KEY = "gc.profile";
@@ -58,16 +58,17 @@ const PRACTICE_KEY = "gc.practice";
 export interface PracticeOptions {
   bots: number;
   botDifficulty: "easy" | "hard";
-  turnTimer: 0 | 15 | 30 | 60;
+  turnTimer: TurnTimerSeconds;
 }
 
-export const DEFAULT_PRACTICE: PracticeOptions = { bots: 3, botDifficulty: "easy", turnTimer: 0 };
+export const DEFAULT_PRACTICE: PracticeOptions = { bots: 3, botDifficulty: "easy", turnTimer: DEFAULT_TURN_TIMER };
 
 export function loadPractice(): PracticeOptions {
   const saved = read<Partial<PracticeOptions>>(PRACTICE_KEY) ?? {};
   const bots = typeof saved.bots === "number" && saved.bots >= 1 && saved.bots <= 9 ? Math.round(saved.bots) : DEFAULT_PRACTICE.bots;
   const botDifficulty = saved.botDifficulty === "hard" ? "hard" : "easy";
-  const turnTimer = ([0, 15, 30, 60] as const).find((t) => t === saved.turnTimer) ?? 0;
+  // A preference saved before 1.1 (30 or 60 seconds) becomes the closest timer still offered.
+  const turnTimer = normalizeTurnTimer(saved.turnTimer);
   return { bots, botDifficulty, turnTimer };
 }
 

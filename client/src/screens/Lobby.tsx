@@ -1,8 +1,9 @@
-import { MAX_PLAYERS, type MemberView, type RoomView, TURN_TIMER_CHOICES } from "@gc/shared";
+import { type ChatMessage, MAX_PLAYERS, type MemberView, type RoomView, TURN_TIMER_CHOICES } from "@gc/shared";
 import { useState } from "react";
 import { Avatar } from "../components/Avatar";
+import { RoomChat, RowBubble, useSideChat } from "../components/RoomChat";
 import { Header, Segmented } from "../components/ui";
-import { errorMessage, getNet } from "../lib/net";
+import { type Bubble, errorMessage, getNet } from "../lib/net";
 
 function inviteLink(code: string): string {
   return `${location.origin}/r/${code}`;
@@ -36,7 +37,25 @@ function badgeFor(member: MemberView): { text: string; tone: "host" | "ready" | 
   return null;
 }
 
-export function Lobby({ view, onEditAvatar, onHelp }: { view: RoomView; onEditAvatar: () => void; onHelp: () => void }) {
+export function Lobby({
+  view,
+  onEditAvatar,
+  onHelp,
+  chat,
+  bubbles,
+  chatOpen,
+  onToggleChat,
+  wide,
+}: {
+  view: RoomView;
+  onEditAvatar: () => void;
+  onHelp: () => void;
+  chat: ChatMessage[];
+  bubbles: Bubble[];
+  chatOpen: boolean;
+  onToggleChat: () => void;
+  wide: boolean;
+}) {
   const net = getNet();
   const me = view.members.find((m) => m.id === view.you);
   const isHost = view.hostId === view.you;
@@ -56,7 +75,7 @@ export function Lobby({ view, onEditAvatar, onHelp }: { view: RoomView; onEditAv
     // On phones, the share sheet is the natural way to send a link to friends.
     if (navigator.share && matchMedia("(pointer: coarse)").matches) {
       try {
-        await navigator.share({ title: "Among Us GC", text: `Join my room: ${view.code}`, url: link });
+        await navigator.share({ title: "SpiteDeck", text: `Join my SpiteDeck room: ${view.code}`, url: link });
         return;
       } catch {
         // Cancelled: fall through to copying.
@@ -82,8 +101,12 @@ export function Lobby({ view, onEditAvatar, onHelp }: { view: RoomView; onEditAv
   };
 
   const players = view.members.length;
+  // On phones the expanded history opens above the input: leave room so Start and Leave
+  // can still be scrolled into view above it.
+  const side = useSideChat(wide, 480);
+  const chatAbove = chatOpen && side === null;
   return (
-    <div className="screen lobby">
+    <div className={`screen lobby lobby--chat ${chatAbove ? "lobby--chat-open" : ""}`}>
       <Header icon="help" onIcon={onHelp} />
       <h1 className="title">Room lobby</h1>
       <p className="muted subtitle">Share the link and invite your friends.</p>
@@ -132,6 +155,7 @@ export function Lobby({ view, onEditAvatar, onHelp }: { view: RoomView; onEditAv
                 ) : (
                   <span className="player-row__role">{member.isBot ? "Bot" : "Player"}</span>
                 )}
+                <RowBubble bubble={bubbles.find((b) => b.playerId === member.id)} />
               </div>
               {badge && <span className={`badge badge--${badge.tone}`}>{badge.text}</span>}
               {isHost && member.isBot && (
@@ -197,6 +221,7 @@ export function Lobby({ view, onEditAvatar, onHelp }: { view: RoomView; onEditAv
         </button>
         <p className="footnote">Late arrivals can join the next round.</p>
       </div>
+      <RoomChat view={view} chat={chat} open={chatOpen} onToggle={onToggleChat} wide={wide} column={480} />
     </div>
   );
 }

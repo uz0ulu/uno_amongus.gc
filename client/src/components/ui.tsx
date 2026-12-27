@@ -8,7 +8,7 @@ export function Logo({ dim = false }: { dim?: boolean }) {
         <i />
         <i />
       </span>
-      <span className="logo__text">AMONG US GC</span>
+      <span className="logo__text">SPITEDECK</span>
     </div>
   );
 }

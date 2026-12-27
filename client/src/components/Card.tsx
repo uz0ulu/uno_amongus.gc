@@ -179,7 +179,7 @@ export function Card({ card, width = 72, className = "", style, onClick, disable
 export function CardBack({ width = 72, label = true, className = "" }: { width?: number; label?: boolean; className?: string }) {
   return (
     <div className={`card card--back ${className}`} style={{ "--w": `${width}px` } as CSSProperties} aria-hidden="true">
-      <span className="card__face">{label && <span className="card__back-label">GC</span>}</span>
+      <span className="card__face">{label && <span className="card__back-label">SD</span>}</span>
     </div>
   );
 }

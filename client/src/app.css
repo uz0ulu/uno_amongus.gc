@@ -2207,3 +2207,134 @@
   color: var(--text-muted);
   text-align: center;
 }
+
+/* ===== Room chat on every screen (1.1) ================================= */
+
+/* Lobby and results: the compact input is docked at the bottom of the centred column.
+   The screens leave room for it, so it never covers their buttons. */
+.room-chat {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--safe-bottom) + 12px);
+  margin: 0 auto;
+  width: min(calc(100% - 2 * var(--pad)), calc(var(--chat-column) - 2 * var(--pad)));
+  z-index: 25;
+}
+
+.room-chat--results {
+  width: min(calc(100% - 32px), var(--chat-column));
+}
+
+.lobby--chat {
+  padding-bottom: calc(var(--safe-bottom) + 18px + 64px);
+}
+
+.results-backdrop {
+  padding-bottom: calc(var(--safe-bottom) + 76px);
+}
+
+/* Laptops: the expanded history uses the free space left of the column. */
+.chat-history--fixed-side {
+  position: fixed;
+  left: 16px;
+  right: auto;
+  top: calc(var(--safe-top) + 16px);
+  bottom: calc(var(--safe-bottom) + 16px);
+  max-height: none;
+  z-index: 26;
+}
+
+/* The results screen brings its own chat; the table's steps aside underneath it. */
+.table-screen--dimmed .chat-dock {
+  visibility: hidden;
+}
+
+/* Speech bubbles beside an avatar in the lobby and results lists. A bubble covers only the
+   sender's own name, for a few seconds; the message stays in the history. */
+.player-row__text,
+.results__name {
+  position: relative;
+  min-width: 0;
+}
+
+.row-bubble {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  translate: 0 -50%;
+  max-width: 100%;
+  width: max-content;
+  background: var(--chat-mine);
+  border: 1.5px solid #4f7fb4;
+  color: #fff;
+  font-weight: 700;
+  font-size: 13px;
+  line-height: 1.3;
+  padding: 5px 11px;
+  border-radius: 12px;
+  z-index: 2;
+  pointer-events: none;
+  animation: pop 0.25s ease-out;
+}
+
+.row-bubble__text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* A small tail pointing at the avatar. */
+.row-bubble::before {
+  content: "";
+  position: absolute;
+  left: -6px;
+  top: 50%;
+  width: 9px;
+  height: 9px;
+  translate: 0 -50%;
+  rotate: 45deg;
+  background: var(--chat-mine);
+  border-left: 1.5px solid #4f7fb4;
+  border-bottom: 1.5px solid #4f7fb4;
+}
+
+/* While a bubble shows, the sender's own name underneath fades out so the two never mix;
+   it returns when the bubble clears. */
+.player-row__text > :not(.row-bubble),
+.results__name > :not(.row-bubble),
+.results__name {
+  transition: color 0.15s;
+}
+.player-row__text:has(.row-bubble) > :not(.row-bubble) {
+  visibility: hidden;
+}
+.results__name:has(.row-bubble) {
+  color: transparent;
+}
+.results__name:has(.row-bubble) > small {
+  visibility: hidden;
+}
+
+/* Expanded history docked above the input (phones): a fixed height, so the lobby and the
+   results screen can leave exactly that much room and keep every control reachable. */
+:root {
+  --room-chat-h: min(38dvh, 340px, calc(var(--vvh, 100dvh) - 220px));
+}
+.chat-history--room {
+  height: var(--room-chat-h);
+  max-height: none;
+}
+.lobby--chat.lobby--chat-open {
+  padding-bottom: calc(var(--safe-bottom) + 18px + 64px + var(--room-chat-h) + 8px);
+}
+.results-backdrop.results-backdrop--chat-open {
+  padding-bottom: calc(var(--safe-bottom) + 76px + var(--room-chat-h) + 8px);
+}
+/* The results card scrolls when space is short, rather than squashing its buttons. */
+.results > * {
+  flex-shrink: 0;
+}

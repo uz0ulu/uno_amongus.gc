@@ -1,4 +1,4 @@
-# Among Us GC: house rules
+# SpiteDeck: house rules
 
 2–10 players. One 129-card deck for 2–6 players; two combined decks (258) for 7–10.
 
@@ -47,6 +47,10 @@ When you drop to one card, press **My Last Card**. You may also press it in adva
 - Emptying your hand wins immediately, whatever the last card was.
 - **Overload:** holding 20 or more cards eliminates you for the round; your cards are shuffled into the draw pile. The last player standing wins.
 - Each round win adds one session win. Seats stay the same for the next round.
+
+## Turn timer
+
+The host picks Off, 7, 10 or 15 seconds per turn (10 by default), in the lobby or when starting Play with Bots. The clock starts when your turn starts. Drawing a card doesn't restart or extend it. Rooms and preferences saved with the old 30- or 60-second timers switch to 15 seconds.
 
 ## Absent players
 

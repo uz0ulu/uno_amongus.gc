@@ -9,8 +9,24 @@ import { type Action, type ActionContext, GameError, type GameState, applyAction
 import { MAX_PLAYERS, MIN_PLAYERS } from "./rules.js";
 import { type PlayerView, spectatorView, viewFor } from "./view.js";
 
-export const TURN_TIMER_CHOICES = [0, 15, 30, 60] as const;
+export const TURN_TIMER_CHOICES = [0, 7, 10, 15] as const;
 export type TurnTimerSeconds = (typeof TURN_TIMER_CHOICES)[number];
+/** New rooms and Play with Bots start with a 10-second turn timer. */
+export const DEFAULT_TURN_TIMER: TurnTimerSeconds = 10;
+
+/**
+ * A turn timer read back from storage. Older versions offered 30 and 60 seconds: those
+ * (and any other number no longer offered) become the closest choice still offered, so a
+ * saved room or preference never fails to load. Anything that isn't a number is the default.
+ * New settings are still validated strictly (updateSettings, Play with Bots).
+ */
+export function normalizeTurnTimer(value: unknown): TurnTimerSeconds {
+  if (typeof value !== "number" || !Number.isFinite(value)) return DEFAULT_TURN_TIMER;
+  if ((TURN_TIMER_CHOICES as readonly number[]).includes(value)) return value as TurnTimerSeconds;
+  if (value <= 0) return 0;
+  const timed = TURN_TIMER_CHOICES.filter((t) => t > 0);
+  return timed.reduce((best, t) => (Math.abs(t - value) < Math.abs(best - value) ? t : best));
+}
 
 /** Pause before a bot (or the autopilot for a disconnected player) moves, so people can follow. */
 export const AUTOPILOT_DELAY_MS = 900;

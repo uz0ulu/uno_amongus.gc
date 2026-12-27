@@ -8,12 +8,12 @@ import {
   type SeatView,
   canPlayCard,
 } from "@gc/shared";
-import { type CSSProperties, type FormEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "../components/Avatar";
 import { Card, CardBack } from "../components/Card";
 import { ColorPicker, TargetPicker } from "../components/Pickers";
-import { ChatLog } from "./ChatLog";
-import { ChatIcon, Header, SendIcon, TrophyIcon } from "../components/ui";
+import { ChatBar, ChatHistory } from "../components/RoomChat";
+import { Header, TrophyIcon } from "../components/ui";
 import { type Bubble, getNet, serverNow } from "../lib/net";
 import { cardHelp } from "../lib/cardHelp";
 import { CardHelpDetails } from "../components/CardHelpDetails";
@@ -40,17 +40,16 @@ function useSize<T extends HTMLElement>() {
 }
 
 /** Remaining seconds on the turn timer, updated a few times a second. */
-function useCountdown(deadline: number | null, offset: number): { seconds: number; fraction: number } | null {
+function useCountdown(deadline: number | null, offset: number, turnSeconds: number): { seconds: number; fraction: number } | null {
   const [now, setNow] = useState(() => serverNow(offset));
-  const started = useRef<{ deadline: number; at: number } | null>(null);
   useEffect(() => {
     if (deadline === null) return;
     const id = setInterval(() => setNow(serverNow(offset)), 250);
     return () => clearInterval(id);
   }, [deadline, offset]);
   if (deadline === null) return null;
-  if (started.current?.deadline !== deadline) started.current = { deadline, at: serverNow(offset) };
-  const total = Math.max(1, deadline - started.current.at);
+  // The bar measures the room's full turn time, so it is right even after a refresh mid-turn.
+  const total = Math.max(1, turnSeconds * 1000);
   const left = Math.max(0, deadline - now);
   return { seconds: Math.ceil(left / 1000), fraction: Math.min(1, left / total) };
 }
@@ -219,7 +218,7 @@ export function Table({
   const n = game.seats.length;
   const compact = n >= COMPACT_FROM;
   const hand = useMemo(() => sortHand(game.hand), [game.hand]);
-  const countdown = useCountdown(view.session.turnDeadline, clockOffset);
+  const countdown = useCountdown(view.session.turnDeadline, clockOffset, view.session.settings.turnTimer);
 
   const [tableRef, size] = useSize<HTMLDivElement>();
   const [pending, setPending] = useState<{ card: CardData; color?: Color } | null>(null);
@@ -229,7 +228,6 @@ export function Table({
   const handScroll = useRef<HTMLDivElement>(null);
   const lastScrollAt = useRef(0);
   const [overflow, setOverflow] = useState({ left: false, right: false });
-  const [chatText, setChatText] = useState("");
   const [catchOpen, setCatchOpen] = useState(false);
 
   // ---- Geometry: a true circle that scales with the table ---------------
@@ -384,16 +382,8 @@ export function Table({
 
   // Desktop: chat history floats in the empty felt left of the seating circle, if there is room.
   const leftRoom = cx - R - sideReach - 12;
-  const sideChat = Boolean(wide) && chatOpen && leftRoom >= 220;
-
-  const submitChat = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = chatText.trim();
-    if (!text) return;
-    setChatText("");
-    const reply = await net.sendChat(text);
-    if (!reply.ok) setChatText(text);
-  };
+  // Under the results screen the table's chat steps aside: the results screen has its own.
+  const sideChat = Boolean(wide) && chatOpen && !dimmed && leftRoom >= 220;
 
   const bubbleFor = (id: string) => bubbles.find((b) => b.playerId === id);
   const playing = game.winnerId === null;
@@ -546,14 +536,13 @@ export function Table({
           </>
         )}
         {sideChat && (
-          <section
-            className="chat-history chat-history--side"
-            aria-label="Room chat history"
+          <ChatHistory
+            view={view}
+            chat={chat}
+            onClose={onToggleChat}
+            className="chat-history--side"
             style={{ width: Math.min(320, leftRoom - 14), bottom: cardH + 40 }}
-          >
-            <ChatHistoryHead onClose={onToggleChat} />
-            <ChatLog view={view} chat={chat} />
-          </section>
+          />
         )}
         <p className="sr-only" aria-live="polite">
           {catchNote}
@@ -610,41 +599,9 @@ export function Table({
         )}
       </div>
 
-      <div className="chat-dock">
-        {chatOpen && !sideChat && (
-          <section className="chat-history" aria-label="Room chat history">
-            <ChatHistoryHead onClose={onToggleChat} />
-            <ChatLog view={view} chat={chat} />
-          </section>
-        )}
-        <form className="chat-bar" onSubmit={submitChat}>
-          <button
-            type="button"
-            className={`chat-bar__open ${chatOpen ? "chat-bar__open--on" : ""}`}
-            onClick={onToggleChat}
-            aria-expanded={chatOpen}
-            aria-label={chatOpen ? "Collapse chat history" : "Expand chat history"}
-          >
-            <ChatIcon />
-            {chat.length > 0 && <span className="chat-bar__count">{chat.length > 99 ? "99+" : chat.length}</span>}
-          </button>
-          <input
-            className="chat-bar__input"
-            value={chatText}
-            onChange={(e) => setChatText(e.target.value)}
-            placeholder="Chat..."
-            maxLength={200}
-            enterKeyHint="send"
-            aria-label="Chat message"
-          />
-          <button
-            type="submit"
-            className={`chat-bar__send ${chatText.trim() ? "chat-bar__send--on" : ""}`}
-            aria-label="Send"
-          >
-            <SendIcon />
-          </button>
-        </form>
+      <div className="chat-dock" aria-hidden={dimmed || undefined}>
+        {chatOpen && !sideChat && !dimmed && <ChatHistory view={view} chat={chat} onClose={onToggleChat} />}
+        <ChatBar count={chat.length} open={chatOpen} onToggle={onToggleChat} />
       </div>
 
       {pending && !pending.color && <ColorPicker onPick={pickColor} onClose={() => setPending(null)} />}
@@ -785,17 +742,6 @@ function Seat({
         )
       )}
     </div>
-  );
-}
-
-function ChatHistoryHead({ onClose }: { onClose: () => void }) {
-  return (
-    <header className="chat-history__head">
-      <span>Room chat</span>
-      <button type="button" className="card-help__close" onClick={onClose} aria-label="Collapse chat history">
-        ×
-      </button>
-    </header>
   );
 }
 

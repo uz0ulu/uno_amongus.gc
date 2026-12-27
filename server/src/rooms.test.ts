@@ -214,11 +214,44 @@ describe("host controls", () => {
     const { manager } = setup();
     const { code, host } = lobby(manager);
     manager.addBot(code, host.playerId);
-    manager.updateSettings(code, host.playerId, { turnTimer: 30, botDifficulty: "hard" });
+    manager.updateSettings(code, host.playerId, { turnTimer: 7, botDifficulty: "hard" });
     const view = manager.viewFor(code, host.playerId);
-    expect(view.session.settings).toEqual({ turnTimer: 30, botDifficulty: "hard" });
+    expect(view.session.settings).toEqual({ turnTimer: 7, botDifficulty: "hard" });
     expect(view.members.find((m) => m.isBot)!.difficulty).toBe("hard");
-    expectCode(() => manager.updateSettings(code, host.playerId, { turnTimer: 45 }), "invalid_setting");
+    for (const t of [0, 7, 10, 15]) {
+      manager.updateSettings(code, host.playerId, { turnTimer: t });
+      expect(manager.viewFor(code, host.playerId).session.settings.turnTimer).toBe(t);
+    }
+    for (const bad of [30, 60, 45, "10", null]) {
+      expectCode(() => manager.updateSettings(code, host.playerId, { turnTimer: bad }), "invalid_setting");
+    }
+  });
+
+  it("new rooms start with the 10-second turn timer", () => {
+    const { manager } = setup();
+    const { code, host } = lobby(manager);
+    expect(manager.viewFor(code, host.playerId).session.settings.turnTimer).toBe(10);
+  });
+
+  it("rooms saved with a discontinued timer load with the closest one still offered", () => {
+    const file = tempDb();
+    const first = setup(file);
+    const { code, host, maya } = lobby(first.manager);
+    first.manager.start(code, host.playerId);
+    first.manager.close();
+    // Rewrite the saved room as version 1.0 left it: a 60-second timer, mid-round.
+    const [stored] = first.store.loadRooms();
+    first.store.saveRoom({ ...stored!, session: { ...stored!.session, settings: { ...stored!.session.settings, turnTimer: 60 as never } } });
+    first.store.close();
+
+    const second = setup(file);
+    second.manager.load();
+    const view = second.manager.viewFor(code, maya.playerId);
+    expect(view.session.settings.turnTimer).toBe(15);
+    expect(view.session.game!.hand).toHaveLength(7);
+    expect(second.manager.resume(code, maya.token)).toEqual({ code, playerId: maya.playerId });
+    second.manager.close();
+    second.store.close();
   });
 
   it("keeps a bot dealt into the round until it ends", () => {
@@ -492,6 +525,28 @@ describe("chat", () => {
     expectCode(() => manager.chat(code, "stranger", "hi"), "not_member");
   });
 
+  it("keeps one history for the whole room session: lobby, play, results and the next round", () => {
+    const { manager, clock } = setup();
+    const { code, host, maya } = lobby(manager);
+    const say = (id: string, text: string) => {
+      clock.advance(CHAT_RATE_LIMIT.windowMs);
+      manager.chat(code, id, text);
+    };
+    say(maya.playerId, "lobby");
+    manager.start(code, host.playerId);
+    say(host.playerId, "during round 1");
+    manager.disconnect(code, host.playerId);
+    manager.disconnect(code, maya.playerId);
+    runUntilRoundEnds(manager, code, clock);
+    manager.connect(code, host.playerId);
+    manager.connect(code, maya.playerId);
+    say(maya.playerId, "on the results screen");
+    manager.start(code, host.playerId); // Play again
+    say(host.playerId, "round 2");
+    expect(manager.viewFor(code, host.playerId).session.round).toBe(2);
+    expect(manager.chatHistory(code).map((m) => m.text)).toEqual(["lobby", "during round 1", "on the results screen", "round 2"]);
+  });
+
   it("rate-limits each player", () => {
     const { manager, clock } = setup();
     const { code, maya, host } = lobby(manager);
@@ -519,12 +574,13 @@ describe("chat", () => {
 describe("Play with Bots", () => {
   it("creates a fresh room with the chosen bots and settings, started at once, you as host", () => {
     const { manager, clock } = setup();
-    const a = manager.createPracticeRoom("Alex", DEFAULT_AVATAR, { bots: 9, botDifficulty: "hard", turnTimer: 30 });
+    const a = manager.createPracticeRoom("Alex", DEFAULT_AVATAR, { bots: 9, botDifficulty: "hard", turnTimer: 7 });
     const view = manager.viewFor(a.code, a.playerId);
     expect(view.hostId).toBe(a.playerId);
     expect(view.members).toHaveLength(10);
     expect(view.members.filter((m) => m.isBot).every((m) => m.difficulty === "hard")).toBe(true);
-    expect(view.session.settings).toEqual({ turnTimer: 30, botDifficulty: "hard" });
+    expect(view.session.settings).toEqual({ turnTimer: 7, botDifficulty: "hard" });
+    expect(view.session.turnDeadline).not.toBeNull();
     expect(roundInProgress(manager.sessionOf(a.code)!)).toBe(true);
     expect(view.session.game!.hand).toHaveLength(7);
 
@@ -547,6 +603,8 @@ describe("Play with Bots", () => {
       { bots: 2.5, botDifficulty: "easy", turnTimer: 0 },
       { bots: 2, botDifficulty: "nightmare", turnTimer: 0 },
       { bots: 2, botDifficulty: "easy", turnTimer: 45 },
+      { bots: 2, botDifficulty: "easy", turnTimer: 30 },
+      { bots: 2, botDifficulty: "easy", turnTimer: 60 },
       null,
     ]) {
       expect(() => manager.createPracticeRoom("Alex", DEFAULT_AVATAR, options)).toThrow();
@@ -592,6 +650,7 @@ describe("server restart", () => {
     const file = tempDb();
     const first = setup(file);
     const { code, host } = lobby(first.manager);
+    first.manager.updateSettings(code, host.playerId, { turnTimer: 0 }); // only the restart grace applies
     first.manager.start(code, host.playerId);
     first.manager.close();
     first.store.close();
