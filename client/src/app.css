@@ -726,6 +726,11 @@
   transition: transform 0.18s ease, filter 0.18s ease;
 }
 
+/* In the hand, only cards a tap can act on get the hand cursor. */
+.card--button.hand__card:not(.hand__card--tappable) {
+  cursor: default;
+}
+
 /* ===== Table screen ==================================================== */
 
 .table-screen {

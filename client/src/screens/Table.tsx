@@ -501,13 +501,15 @@ export function Table({
                     {hand.map((card, i) => {
                       const playable = myTurn && (!forced || forced === card.id) && legal(card);
                       const state = myTurn ? (playable ? "card--playable" : "card--dimmed") : "";
+                      // Hand cursor only where a tap does something: a playable card, or any card in help mode.
+                      const tappable = helpMode || playable ? "hand__card--tappable" : "";
                       return (
                         <Card
                           key={card.id}
                           card={card}
                           width={cardW}
                           onClick={() => tapCard(card)}
-                          className={`hand__card ${state} ${shaking === card.id ? "card--shake" : ""}`}
+                          className={`hand__card ${state} ${tappable} ${shaking === card.id ? "card--shake" : ""}`}
                           style={{ left: i * step, zIndex: i + 1 }}
                         />
                       );

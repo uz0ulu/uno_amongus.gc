@@ -73,6 +73,65 @@ button:disabled {
   cursor: default;
 }
 
+/* Cursor, selection and caret. The game UI is not text: an arrow cursor, no
+   accidental highlighting (cards, buttons, avatars, names, table) and no caret.
+   Only editable fields get the text cursor, a caret and selection. */
+html {
+  cursor: default;
+}
+
+body {
+  -webkit-user-select: none;
+  user-select: none;
+  caret-color: transparent;
+}
+
+button[aria-disabled="true"] {
+  cursor: default;
+}
+
+a[href],
+summary,
+[role="button"]:not([aria-disabled="true"]),
+input[type="range"],
+input[type="checkbox"],
+input[type="radio"] {
+  cursor: pointer;
+}
+
+/* iOS: no long-press callout on controls, cards and avatars; images don't drag. */
+button,
+.card,
+svg,
+img {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
+input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
+textarea,
+[contenteditable="true"] {
+  /* Set explicitly: inheriting user-select: none breaks typing in iOS Safari. */
+  -webkit-user-select: text;
+  user-select: text;
+  caret-color: auto;
+  cursor: text;
+}
+
+input:disabled,
+textarea:disabled {
+  cursor: default;
+}
+
+/* Reading text that people may want to copy stays selectable (arrow cursor). */
+.rules,
+.how p,
+.how-card__text,
+.chat-message__text {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 :focus-visible {
   outline: 2px solid var(--cream);
   outline-offset: 2px;
