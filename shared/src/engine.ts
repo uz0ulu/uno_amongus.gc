@@ -2,9 +2,9 @@ import { type Card, type Color, buildDeck, deckCopiesFor, drawValue, isColor, is
 import { type Rng, shuffle } from "./rng.js";
 import {
   HAND_SIZE,
-  LAST_CARD_GRACE_MS,
+  LAST_CARD_CATCH_MS,
+  LAST_CARD_PROTECT_MS,
   LAST_CARD_PENALTY,
-  MAX_DRAWS_WHEN_STUCK,
   MAX_PLAYERS,
   MIN_PLAYERS,
   OVERLOAD_THRESHOLD,
@@ -18,10 +18,20 @@ export interface PlayerState {
   eliminated: boolean;
 }
 
+/** A player down to one undeclared card: protected, then catchable, then expired (no penalty). */
 export interface PendingLastCard {
   playerId: string;
-  /** Epoch ms after which the penalty applies on the next tick. */
-  deadline: number;
+  /** Until this time only the player may act (declare). Catches are refused. */
+  protectedUntil: number;
+  /** From protectedUntil until this time, other active players may catch them. */
+  expiresAt: number;
+}
+
+/** Public record of the most recent successful catch, for brief on-table feedback. */
+export interface LastCatch {
+  catcherId: string;
+  targetId: string;
+  at: number;
 }
 
 /**
@@ -47,6 +57,10 @@ export interface GameState {
   /** The current player pressed Last card before playing their second-to-last card. */
   lastCardDeclared: string | null;
   pendingLastCards: PendingLastCard[];
+  /** Most recent successful catch (null or absent before the first one). */
+  lastCatch?: LastCatch | null;
+  /** Most recent last-card declaration, for brief on-table feedback. */
+  lastDeclare?: { playerId: string; at: number } | null;
   winnerId: string | null;
   /** Increments on every turn change; lets the server tie timers to one turn. */
   turnSeq: number;
@@ -66,7 +80,9 @@ export type Action =
       /** Same as pressing Last card just before playing. */
       declareLastCard?: boolean;
     }
-  /** Takes the draw stack if there is one; otherwise draws up to three cards. */
+  /** Catch an opponent who reached one card without declaring, after their protected period. */
+  | { type: "catchLastCard"; playerId: string; targetId: string }
+  /** Takes the draw stack if there is one (ending the turn); otherwise draws exactly one card. */
   | { type: "draw"; playerId: string }
   | { type: "callLastCard"; playerId: string }
   /** Applies any Last card penalties whose grace period has passed. */
@@ -90,7 +106,9 @@ export type GameErrorCode =
   | "color_required"
   | "target_required"
   | "invalid_target"
-  | "cannot_call_last_card";
+  | "cannot_call_last_card"
+  | "catch_not_available"
+  | "catch_too_early";
 
 export class GameError extends Error {
   readonly code: GameErrorCode;
@@ -146,6 +164,8 @@ export function createGame({ playerIds, rng, startIndex = 0, deckCopies }: NewGa
     forcedCardId: null,
     lastCardDeclared: null,
     pendingLastCards: [],
+    lastCatch: null,
+    lastDeclare: null,
     winnerId: null,
     turnSeq: 0,
     deckSize: fullDeck.length,
@@ -221,7 +241,10 @@ export function applyAction(state: GameState, action: Action, ctx: ActionContext
       applyDraw(s, requireTurn(s, action.playerId), ctx);
       break;
     case "callLastCard":
-      applyCallLastCard(s, action.playerId);
+      applyCallLastCard(s, action.playerId, ctx.now);
+      break;
+    case "catchLastCard":
+      applyCatch(s, action.playerId, action.targetId, ctx);
       break;
   }
   return s;
@@ -338,33 +361,34 @@ function applyDraw(s: GameState, index: number, ctx: ActionContext): void {
     return;
   }
 
-  for (let i = 0; i < MAX_DRAWS_WHEN_STUCK; i++) {
-    const card = drawOne(s, ctx.rng);
-    if (!card) break;
-    player.hand.push(card);
-    if (canPlayCard(tableOf(s), card)) {
-      if (isWild(card)) {
-        // The player still chooses the color (and the Relay target).
-        s.forcedCardId = card.id;
-        return;
-      }
-      resolvePlay(s, index, card, null, null, ctx);
-      return;
-    }
+  // One card per press. Nothing is ever played automatically.
+  const card = drawOne(s, ctx.rng);
+  if (!card) {
+    // Draw pile and discard pile are both exhausted: pass so the round can't stall.
+    advanceTurn(s);
+    return;
   }
-
+  player.hand.push(card);
+  // Holding more than one card ends any Last card grace period.
+  if (player.hand.length !== 1) s.pendingLastCards = s.pendingLastCards.filter((p) => p.playerId !== player.id);
   checkOverload(s, index, ctx);
-  if (!s.winnerId && !player.eliminated) advanceTurn(s);
+  if (s.winnerId || player.eliminated) return;
+  // A playable card must be played next (by the player, manually); otherwise the turn
+  // stays with them and they may draw again.
+  if (canPlayCard(tableOf(s), card)) s.forcedCardId = card.id;
 }
 
-function applyCallLastCard(s: GameState, playerId: string): void {
+function applyCallLastCard(s: GameState, playerId: string, now: number): void {
   const index = s.players.findIndex((p) => p.id === playerId);
   const player = s.players[index];
   if (!player || player.eliminated) throw new GameError("unknown_player");
 
+  dropExpired(s, now);
   const pending = s.pendingLastCards.findIndex((p) => p.playerId === playerId);
   if (pending !== -1) {
+    // Declared before anyone caught them: safe for the rest of this card.
     s.pendingLastCards.splice(pending, 1);
+    s.lastDeclare = { playerId, at: now };
     return;
   }
   if (index === s.turn && player.hand.length === 2) {
@@ -375,20 +399,44 @@ function applyCallLastCard(s: GameState, playerId: string): void {
   throw new GameError("cannot_call_last_card");
 }
 
+/**
+ * Catch an undeclared last card. The server applies actions one at a time, so of
+ * several simultaneous catches (or a catch racing a declaration) only the first
+ * succeeds; the rest find nothing to catch.
+ */
+function applyCatch(s: GameState, catcherId: string, targetId: string, ctx: ActionContext): void {
+  const catcher = s.players.find((p) => p.id === catcherId);
+  if (!catcher || catcher.eliminated) throw new GameError("unknown_player");
+  if (catcherId === targetId) throw new GameError("invalid_target");
+  dropExpired(s, ctx.now);
+  const pending = s.pendingLastCards.find((p) => p.playerId === targetId);
+  const target = s.players.find((p) => p.id === targetId);
+  if (!pending || !target || target.eliminated || target.hand.length !== 1) {
+    throw new GameError("catch_not_available");
+  }
+  if (ctx.now < pending.protectedUntil) throw new GameError("catch_too_early");
+
+  s.pendingLastCards = s.pendingLastCards.filter((p) => p.playerId !== targetId);
+  giveCards(s, target, LAST_CARD_PENALTY, ctx.rng);
+  s.lastCatch = { catcherId, targetId, at: ctx.now };
+  checkOverload(s, s.players.indexOf(target), ctx);
+}
+
+/** Ends catch windows that have run out. Missing a declaration costs nothing once it expires. */
 function applyTick(s: GameState, ctx: ActionContext): void {
   if (s.winnerId) {
     s.pendingLastCards = [];
     return;
   }
-  const due = s.pendingLastCards.filter((p) => p.deadline <= ctx.now);
-  s.pendingLastCards = s.pendingLastCards.filter((p) => p.deadline > ctx.now);
-  for (const { playerId } of due) {
-    const player = s.players.find((p) => p.id === playerId);
-    // Only penalize if they still hold exactly one card.
-    if (player && !player.eliminated && player.hand.length === 1) {
-      giveCards(s, player, LAST_CARD_PENALTY, ctx.rng);
-    }
-  }
+  dropExpired(s, ctx.now);
+}
+
+function dropExpired(s: GameState, now: number): void {
+  s.pendingLastCards = s.pendingLastCards.filter((p) => {
+    const player = s.players.find((x) => x.id === p.playerId);
+    // Entries saved by an older version have no expiresAt: drop them too.
+    return typeof p.expiresAt === "number" && p.expiresAt > now && !!player && !player.eliminated && player.hand.length === 1;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -411,8 +459,15 @@ function advanceTurn(s: GameState, steps = 1): void {
 /** After a play: start the grace period if the player is down to one undeclared card. */
 function noteLastCard(s: GameState, player: PlayerState, now: number): void {
   s.pendingLastCards = s.pendingLastCards.filter((p) => p.playerId !== player.id);
-  if (player.hand.length === 1 && s.lastCardDeclared !== player.id) {
-    s.pendingLastCards.push({ playerId: player.id, deadline: now + LAST_CARD_GRACE_MS });
+  if (player.hand.length === 1 && s.lastCardDeclared === player.id) {
+    // An advance declaration (made holding two cards) takes effect now.
+    s.lastDeclare = { playerId: player.id, at: now };
+  } else if (player.hand.length === 1) {
+    s.pendingLastCards.push({
+      playerId: player.id,
+      protectedUntil: now + LAST_CARD_PROTECT_MS,
+      expiresAt: now + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS,
+    });
   }
 }
 

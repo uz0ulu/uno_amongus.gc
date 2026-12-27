@@ -6,8 +6,48 @@ import { type PlayerView, nextSeatInView } from "./view.js";
 
 export type Difficulty = "easy" | "hard";
 
-/** Easy bots sometimes forget to press Last card. */
-export const EASY_BOT_LAST_CARD_CHANCE = 0.75;
+/**
+ * How each difficulty reacts. Delays are ranges in ms, chances are 0–1.
+ * Easy bots are slower, forget to declare more often and rarely catch anyone;
+ * hard bots are quicker and more reliable. Both use only public information.
+ */
+export interface ReactionProfile {
+  /** Declares together with the play that leaves one card. */
+  advanceDeclare: number;
+  /** Otherwise, declares after reaching one card (may be too slow to beat a catch). */
+  declare: number;
+  declareDelay: readonly [number, number];
+  /** Tries to catch an opponent who has not declared. */
+  catchChance: number;
+  /** Delay after the protected period ends. */
+  catchDelay: readonly [number, number];
+  /** Thinking time before a normal move. */
+  turnDelay: readonly [number, number];
+}
+
+export const BOT_PROFILES: Record<Difficulty, ReactionProfile> = {
+  easy: {
+    advanceDeclare: 0.45,
+    declare: 0.6,
+    declareDelay: [600, 2800],
+    catchChance: 0.3,
+    catchDelay: [700, 2800],
+    turnDelay: [1100, 2100],
+  },
+  hard: {
+    advanceDeclare: 0.85,
+    declare: 0.97,
+    declareDelay: [350, 1200],
+    catchChance: 0.85,
+    catchDelay: [150, 1000],
+    turnDelay: [750, 1350],
+  },
+};
+
+/** A random time within a range. */
+export function between(range: readonly [number, number], rng: Rng): number {
+  return Math.round(range[0] + rng() * (range[1] - range[0]));
+}
 
 /**
  * Picks the move for the player whose view this is. Bots, and the autopilot
@@ -29,12 +69,6 @@ export function chooseBotAction(view: PlayerView, difficulty: Difficulty, rng: R
   return playAction(view, card, difficulty, rng);
 }
 
-/** Whether a bot presses Last card during its grace period. */
-export function botCallsLastCard(view: PlayerView, difficulty: Difficulty, rng: Rng): boolean {
-  if (!view.pendingLastCards.some((p) => p.playerId === view.you)) return false;
-  return difficulty === "hard" || rng() < EASY_BOT_LAST_CARD_CHANCE;
-}
-
 function playAction(view: PlayerView, card: Card, difficulty: Difficulty, rng: Rng): Action {
   const action: Extract<Action, { type: "play" }> = { type: "play", playerId: view.you, cardId: card.id };
   const rest = view.hand.filter((c) => c.id !== card.id);
@@ -48,9 +82,7 @@ function playAction(view: PlayerView, card: Card, difficulty: Difficulty, rng: R
   }
 
   const left = card.kind === "sweep" ? rest.filter((c) => c.color !== card.color).length : rest.length;
-  if (left === 1) {
-    action.declareLastCard = difficulty === "hard" || rng() < EASY_BOT_LAST_CARD_CHANCE;
-  }
+  if (left === 1) action.declareLastCard = rng() < BOT_PROFILES[difficulty].advanceDeclare;
   return action;
 }
 

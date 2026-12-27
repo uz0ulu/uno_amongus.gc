@@ -4,7 +4,12 @@ import {
   type Avatar,
   DEFAULT_AVATAR,
   type Difficulty,
+  MAX_PLAYERS,
+  TURN_TIMER_CHOICES,
+  type TurnTimerSeconds,
+  type MemberView,
   type Rng,
+  type RoomView,
   type Session,
   type SessionSettings,
   SessionError,
@@ -17,6 +22,7 @@ import {
   nextWakeAt,
   normalizeRoomCode,
   randomAvatar,
+  handOverToBot,
   removePlayer,
   roundInProgress,
   sanitizeAvatar,
@@ -59,29 +65,7 @@ export class RoomError extends Error {
   }
 }
 
-export interface MemberView {
-  id: string;
-  name: string;
-  avatar: Avatar;
-  isBot: boolean;
-  difficulty: Difficulty | null;
-  connected: boolean;
-  ready: boolean;
-  wins: number;
-  isHost: boolean;
-  /** Joined during a round; plays from the next one. */
-  waiting: boolean;
-}
-
-/** Everything one client receives about its room. */
-export interface RoomView {
-  code: string;
-  you: string;
-  hostId: string;
-  /** Seat order, then late arrivals. */
-  members: MemberView[];
-  session: SessionView;
-}
+export type { MemberView, RoomView };
 
 export interface Joined {
   code: string;
@@ -169,6 +153,31 @@ export class RoomManager {
 
   // -------------------------------------------------------------------------
   // Joining
+
+  /**
+   * Play with Bots: a normal room (same engine, rules and server) with 1–9 bots,
+   * the chosen difficulty and turn timer, started straight away. The creator is host,
+   * so they can play again, change settings or invite friends later.
+   */
+  createPracticeRoom(nameInput: unknown, avatarInput: unknown, optionsInput: unknown): Joined {
+    const raw = (typeof optionsInput === "object" && optionsInput !== null ? optionsInput : {}) as Record<string, unknown>;
+    const bots = raw.bots;
+    if (typeof bots !== "number" || !Number.isInteger(bots) || bots < 1 || bots > MAX_PLAYERS - 1) {
+      throw new RoomError("invalid_action");
+    }
+    if (raw.botDifficulty !== "easy" && raw.botDifficulty !== "hard") throw new SessionError("invalid_setting");
+    if (!TURN_TIMER_CHOICES.includes(raw.turnTimer as TurnTimerSeconds)) throw new SessionError("invalid_setting");
+    const joined = this.createRoom(nameInput, avatarInput);
+    try {
+      this.updateSettings(joined.code, joined.playerId, { botDifficulty: raw.botDifficulty, turnTimer: raw.turnTimer });
+      for (let i = 0; i < bots; i++) this.addBot(joined.code, joined.playerId);
+      this.start(joined.code, joined.playerId);
+    } catch (err) {
+      this.leave(joined.code, joined.playerId); // don't leave a half-made room behind
+      throw err;
+    }
+    return joined;
+  }
 
   createRoom(nameInput: unknown, avatarInput: unknown): Joined {
     const name = sanitizeName(nameInput);
@@ -264,13 +273,28 @@ export class RoomManager {
     }
   }
 
-  /** Leaves for good. During a round the seat stays on autopilot until the round ends. */
+  /**
+   * Leaves for good (unlike a disconnect, which keeps the seat for reconnection).
+   * In the lobby the seat is removed. During a round a bot takes over the seat and hand,
+   * keeping the name and avatar; the host can remove that bot in the lobby afterwards.
+   * The departing player's resume token is revoked either way.
+   */
   leave(code: string, playerId: string): void {
     const room = this.requireMember(code, playerId);
-    const session = removePlayer(room.session, playerId, this.now());
-    room.members.delete(playerId);
+    const member = room.members.get(playerId)!;
+    const dealtIn = roundInProgress(room.session) && room.session.game!.players.some((p) => p.id === playerId);
+    let session: Session;
     this.connections.delete(playerId);
     this.store.deleteMember(playerId);
+    if (dealtIn && !member.isBot) {
+      session = handOverToBot(room.session, playerId, this.now());
+      const bot = { ...member, isBot: true, ready: false };
+      room.members.set(playerId, bot);
+      this.store.insertMember(bot, null);
+    } else {
+      session = removePlayer(room.session, playerId, this.now());
+      room.members.delete(playerId);
+    }
 
     const humans = this.orderedMembers(room, session).filter((m) => !m.isBot);
     if (humans.length === 0) {
@@ -375,7 +399,7 @@ export class RoomManager {
   // Playing
 
   /** `type` is the socket event: play, draw or lastCard. */
-  play(code: string, playerId: string, type: "play" | "draw" | "lastCard", payload: unknown): void {
+  play(code: string, playerId: string, type: "play" | "draw" | "lastCard" | "catch", payload: unknown): void {
     const room = this.requireMember(code, playerId);
     const action = parseAction(playerId, type, payload);
     this.commit(room, act(room.session, action, { rng: this.rng, now: this.now() }));
@@ -451,6 +475,7 @@ export class RoomManager {
       hostId: room.hostId,
       members: [...session.seats.map(toView(false)), ...session.waiting.map(toView(true))],
       session,
+      serverNow: this.now(),
     };
   }
 
@@ -557,6 +582,9 @@ export function parseAction(playerId: string, type: string, payload: unknown): A
       return { type: "draw", playerId };
     case "lastCard":
       return { type: "callLastCard", playerId };
+    case "catch":
+      if (typeof raw.targetId !== "string") throw new RoomError("invalid_action");
+      return { type: "catchLastCard", playerId, targetId: raw.targetId };
     case "play": {
       if (typeof raw.cardId !== "string") throw new RoomError("invalid_action");
       const action: Extract<Action, { type: "play" }> = { type: "play", playerId, cardId: raw.cardId };

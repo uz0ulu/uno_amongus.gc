@@ -34,7 +34,8 @@ describe("restoring a saved round", () => {
     const w = wild();
     const s = makeState({ hands: [[w, ...blues(3)], [num("red", 1)], blues(3)], stack: 0 });
     s.forcedCardId = w.id;
-    s.pendingLastCards = [{ playerId: "p1", deadline: 12_345 }];
+    s.pendingLastCards = [{ playerId: "p1", protectedUntil: 12_345, expiresAt: 15_345 }];
+    s.lastCatch = { catcherId: "p0", targetId: "p2", at: 9_000 };
     s.stack = 0;
     const back = roundTrip(s);
     expect(back).toEqual(s);
@@ -73,8 +74,11 @@ describe("autopilot for a timed-out or disconnected player", () => {
       if (!action) throw new Error("autopilot returned no move");
       const next = applyAction(s, action, { rng: createRng(seed), now: 0 });
       checkInvariants(next);
-      // Either the turn moved on, or the absent player drew a wild and is still choosing.
-      expect(next.turnSeq > s.turnSeq || next.forcedCardId !== null || next.winnerId !== null).toBe(true);
+      // The turn moved on, the round ended, or the absent player drew exactly one card
+      // and keeps the turn (to play it if it matches, or to draw again).
+      const drewOne =
+        next.turn === s.turn && next.players[s.turn]!.hand.length === s.players[s.turn]!.hand.length + 1;
+      expect(next.turnSeq > s.turnSeq || next.winnerId !== null || drewOne).toBe(true);
     }
   });
 

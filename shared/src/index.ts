@@ -2,6 +2,7 @@ export * from "./bot.js";
 export * from "./cards.js";
 export * from "./engine.js";
 export * from "./profile.js";
+export * from "./protocol.js";
 export * from "./rng.js";
 export * from "./roomCode.js";
 export * from "./rules.js";

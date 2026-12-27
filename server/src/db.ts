@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import type { Avatar, Session } from "@gc/shared";
+import type { Avatar, ChatMessage, Session } from "@gc/shared";
 import Database from "better-sqlite3";
 
 export interface StoredRoom {
@@ -22,13 +22,8 @@ export interface StoredMember {
   joinedAt: number;
 }
 
-export interface ChatMessage {
-  id: number;
-  playerId: string;
-  name: string;
-  text: string;
-  at: number;
-}
+
+export type { ChatMessage };
 
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");

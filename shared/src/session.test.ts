@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Difficulty } from "./bot.js";
 import { type GameState, GameError, countCards, topCard } from "./engine.js";
 import { createRng } from "./rng.js";
-import { LAST_CARD_GRACE_MS, MAX_PLAYERS } from "./rules.js";
+import { BOT_PROFILES } from "./bot.js";
+import { LAST_CARD_CATCH_MS, LAST_CARD_PROTECT_MS, MAX_PLAYERS } from "./rules.js";
 import {
   AUTOPILOT_DELAY_MS,
   type Session,
@@ -193,7 +194,10 @@ describe("turn timer", () => {
     const s = seated(["human", "human"], makeState({ hands: [blues(3), blues(3)], draw: [num("blue", 1), wild()] }), {
       turnTimer: 15,
     });
-    const forced = act(s, { type: "draw", playerId: "p0" }, ctx(7000));
+    const first = act(s, { type: "draw", playerId: "p0" }, ctx(6000)); // blue 1: no match, keeps the turn
+    expect(first.game!.forcedCardId).toBeNull();
+    expect(first.game!.turn).toBe(0);
+    const forced = act(first, { type: "draw", playerId: "p0" }, ctx(7000)); // the wild
     expect(forced.game!.forcedCardId).not.toBeNull();
     expect(forced.turnStartedAt).toBe(0);
     expect(forced.lastActionAt).toBe(7000);
@@ -253,26 +257,80 @@ describe("autopilot for bots and disconnected players", () => {
     expect(autopilotDueAt(back)).toBeNull();
   });
 
-  it("bots press Last card; humans must press it themselves", () => {
-    const bot = seated(["hard", "human"], makeState({ hands: [[num("blue", 1)], blues(3)], draw: [num("red", 2)] }));
-    const afterBot = tick(bot, ctx(AUTOPILOT_DELAY_MS));
-    expect(afterBot.game!.players[0]!.hand).toHaveLength(1);
-    expect(afterBot.game!.pendingLastCards).toHaveLength(0);
-
+  it("a human's missed declaration simply expires when nobody catches it", () => {
     const red7 = num("red", 7);
     const human = seated(["human", "human"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
-    const afterHuman = act(human, { type: "play", playerId: "p0", cardId: red7.id }, ctx(1000));
-    expect(afterHuman.game!.pendingLastCards).toEqual([{ playerId: "p0", deadline: 1000 + LAST_CARD_GRACE_MS }]);
-    expect(nextWakeAt(afterHuman)).toBe(1000 + LAST_CARD_GRACE_MS);
-    const penalized = tick(afterHuman, ctx(1000 + LAST_CARD_GRACE_MS));
-    expect(penalized.game!.players[0]!.hand).toHaveLength(3);
+    const after = act(human, { type: "play", playerId: "p0", cardId: red7.id }, ctx(1000));
+    const expiry = 1000 + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS;
+    expect(after.game!.pendingLastCards).toEqual([{ playerId: "p0", protectedUntil: 1000 + LAST_CARD_PROTECT_MS, expiresAt: expiry }]);
+    expect(nextWakeAt(after)).toBe(expiry);
+    const expired = tick(after, ctx(expiry));
+    expect(expired.game!.pendingLastCards).toHaveLength(0);
+    expect(expired.game!.players[0]!.hand).toHaveLength(1);
+  });
+
+  it("a hard bot catches an undeclared human, but never during the protected period", () => {
+    const red7 = num("red", 7);
+    // rng 0: the bot always decides to catch, at the earliest moment its profile allows.
+    const zero = { rng: () => 0, now: 1000 };
+    const s = seated(["human", "hard"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
+    const after = act(s, { type: "play", playerId: "p0", cardId: red7.id }, zero);
+    const reaction = after.reactions!.find((r) => r.kind === "catch")!;
+    expect(reaction.at).toBeGreaterThanOrEqual(1000 + LAST_CARD_PROTECT_MS);
+    expect(nextWakeAt(after)).toBeLessThanOrEqual(reaction.at);
+    const before = tick(after, ctx(1000 + LAST_CARD_PROTECT_MS - 1));
+    expect(before.game!.players[0]!.hand).toHaveLength(1);
+    const caught = tick(after, ctx(reaction.at));
+    expect(caught.game!.players[0]!.hand).toHaveLength(3);
+    expect(caught.game!.lastCatch).toMatchObject({ catcherId: "p1", targetId: "p0" });
+  });
+
+  it("a human who declares in the protected period beats the bot's catch", () => {
+    const red7 = num("red", 7);
+    const s = seated(["human", "hard"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
+    const after = act(s, { type: "play", playerId: "p0", cardId: red7.id }, { rng: () => 0, now: 1000 });
+    const declared = act(after, { type: "callLastCard", playerId: "p0" }, ctx(1200));
+    expect(declared.reactions).toEqual([]);
+    const later = tick(declared, ctx(10_000));
+    expect(later.game!.players[0]!.hand).toHaveLength(1);
+  });
+
+  it("a bot that reaches one card declares on its own schedule", () => {
+    const bot = seated(["hard", "human"], makeState({ hands: [[num("blue", 1)], blues(3)], draw: [num("red", 2)] }));
+    const drew = tick(bot, { rng: () => 0, now: AUTOPILOT_DELAY_MS }); // draws the red 2, one card only
+    expect(drew.game!.players[0]!.hand).toHaveLength(2);
+    expect(drew.game!.turn).toBe(0);
+    const at = AUTOPILOT_DELAY_MS + drew.nextMoveDelayMs!;
+    const played = tick(drew, { rng: () => 0, now: at }); // then plays it, declaring in advance (rng 0)
+    expect(played.game!.players[0]!.hand).toHaveLength(1);
+    expect(played.game!.pendingLastCards).toHaveLength(0);
+  });
+
+  it("a bot that forgot declares later, and loses the race to a human catch if too slow", () => {
+    const red7 = num("red", 7);
+    const s = seated(["easy", "human"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
+    // Did not declare with the play; rng 0.5 makes the easy bot plan a slow declaration.
+    const after = act(s, { type: "play", playerId: "p0", cardId: red7.id, declareLastCard: false }, { rng: () => 0.5, now: 1000 });
+    const decl = after.reactions!.find((r) => r.kind === "declare")!;
+    const protectEnd = 1000 + LAST_CARD_PROTECT_MS;
+    expect(decl.at).toBeGreaterThan(protectEnd);
+    // The human catches right as protection ends, before the bot's declaration time.
+    const caught = act(after, { type: "catchLastCard", playerId: "p1", targetId: "p0" }, ctx(protectEnd));
+    expect(caught.game!.players[0]!.hand).toHaveLength(3);
+    const latePress = tick(caught, ctx(decl.at)); // the bot's declaration now finds nothing to do
+    expect(latePress.game!.players[0]!.hand).toHaveLength(3);
   });
 
   it("wakes for whichever comes first", () => {
     const red7 = num("red", 7);
     const s = seated(["human", "easy"], makeState({ hands: [[red7, num("blue", 1)], blues(3)] }));
     const next = act(s, { type: "play", playerId: "p0", cardId: red7.id }, ctx(1000));
-    expect(nextWakeAt(next)).toBe(1000 + AUTOPILOT_DELAY_MS);
+    // The easy bot thinks for a random, human-like time before moving.
+    const think = next.nextMoveDelayMs!;
+    expect(think).toBeGreaterThanOrEqual(BOT_PROFILES.easy.turnDelay[0]);
+    expect(think).toBeLessThanOrEqual(BOT_PROFILES.easy.turnDelay[1]);
+    const candidates = [1000 + think, 1000 + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS, ...next.reactions!.map((r) => r.at)];
+    expect(nextWakeAt(next)).toBe(Math.min(...candidates));
     expect(nextWakeAt(endRound(next))).toBeNull();
   });
 });

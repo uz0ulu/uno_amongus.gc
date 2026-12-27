@@ -45,8 +45,8 @@ const CHOICE_KEYS = Object.keys(AVATAR_OPTIONS) as ChoiceKey[];
 export const DEFAULT_AVATAR: Avatar = {
   background: "mint",
   faceShape: "round",
-  skinTone: "caramel",
-  shade: 0.45,
+  skinTone: "honey",
+  shade: 0.5,
   hairStyle: "sweep",
   hairColor: "brown",
   expression: "happy",

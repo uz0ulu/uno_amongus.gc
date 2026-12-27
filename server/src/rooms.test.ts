@@ -287,10 +287,12 @@ describe("playing", () => {
     const current = session.game!.players[session.game!.turn]!.id;
     const other = current === host.playerId ? maya.playerId : host.playerId;
     expectCode(() => manager.play(code, other, "draw", undefined), "not_your_turn");
+    const before = session.game!.players.find((p) => p.id === current)!.hand.length;
     manager.play(code, current, "draw", undefined);
     const after = manager.sessionOf(code)!.game!;
-    // Drawing either ends the turn or leaves a drawn wild waiting for its color.
-    expect(after.turnSeq > 0 || after.forcedCardId !== null).toBe(true);
+    // Drawing adds exactly one card and the same player keeps the turn.
+    expect(after.players.find((p) => p.id === current)!.hand).toHaveLength(before + 1);
+    expect(after.players[after.turn]!.id).toBe(current);
   });
 
   it("rejects malformed moves", () => {
@@ -350,19 +352,73 @@ describe("playing", () => {
     expect(view.session.game!.hand).toHaveLength(7);
   });
 
-  it("keeps the seat of a player who leaves mid-round, then frees it", () => {
+  it("hands a mid-round leaver's seat to a bot so the others can finish", () => {
     const { manager, clock } = setup();
     const { code, host, maya } = lobby(manager);
     manager.addBot(code, host.playerId);
     manager.start(code, host.playerId);
+    const handBefore = manager.sessionOf(code)!.game!.players.find((p) => p.id === maya.playerId)!.hand;
     manager.leave(code, maya.playerId);
-    expect(manager.viewFor(code, host.playerId).members.map((m) => m.name)).toEqual(["Alex", "Maya", "Bot 1"]);
+    const view = manager.viewFor(code, host.playerId);
+    const seat = view.members.find((m) => m.id === maya.playerId)!;
+    expect(seat).toMatchObject({ name: "Maya", isBot: true, connected: true, difficulty: "easy" });
+    expect(seat.avatar.hairStyle).toBe("bun"); // keeps their look
+    expect(manager.sessionOf(code)!.game!.players.find((p) => p.id === maya.playerId)!.hand).toEqual(handBefore);
+    expectCode(() => manager.resume(code, maya.token), "invalid_session"); // leaving is final
 
     manager.disconnect(code, host.playerId);
     runUntilRoundEnds(manager, code, clock);
     manager.connect(code, host.playerId);
+    // The bot stays for later rounds; the host can remove it like any bot.
+    expect(manager.viewFor(code, host.playerId).members.map((m) => m.name)).toEqual(["Alex", "Maya", "Bot 1"]);
+    manager.removeBot(code, host.playerId, maya.playerId);
     manager.start(code, host.playerId);
     expect(manager.viewFor(code, host.playerId).members.map((m) => m.name)).toEqual(["Alex", "Bot 1"]);
+  });
+
+  it("transfers hosting to the next human, skipping bots, even mid-round", () => {
+    const { manager, changes } = setup();
+    const { code, host, maya } = lobby(manager);
+    manager.addBot(code, host.playerId);
+    const sam = manager.joinRoom(code, "Sam", DEFAULT_AVATAR);
+    manager.connect(code, sam.playerId);
+    manager.start(code, host.playerId);
+    const before = changes.length;
+    manager.leave(code, host.playerId);
+    expect(changes.length).toBeGreaterThan(before); // everyone is told straight away
+    expect(manager.viewFor(code, maya.playerId).hostId).toBe(maya.playerId);
+    manager.leave(code, maya.playerId);
+    expect(manager.viewFor(code, sam.playerId).hostId).toBe(sam.playerId);
+    expect(manager.viewFor(code, sam.playerId).members.filter((m) => !m.isBot).map((m) => m.name)).toEqual(["Sam"]);
+    manager.leave(code, sam.playerId);
+    expect(manager.hasRoom(code)).toBe(false); // only bots left: closed
+  });
+
+  it("a temporary disconnect keeps the seat for reconnection (not a leave)", () => {
+    const { manager } = setup();
+    const { code, host, maya } = lobby(manager);
+    manager.start(code, host.playerId);
+    manager.disconnect(code, maya.playerId);
+    expect(manager.viewFor(code, host.playerId).members.find((m) => m.id === maya.playerId)).toMatchObject({ isBot: false, connected: false });
+    expect(manager.resume(code, maya.token)).toEqual({ code, playerId: maya.playerId });
+    manager.connect(code, maya.playerId);
+    expect(manager.viewFor(code, host.playerId).members.find((m) => m.id === maya.playerId)!.connected).toBe(true);
+  });
+
+  it("the bot that took over survives a server restart", () => {
+    const file = tempDb();
+    const first = setup(file);
+    const { code, host, maya } = lobby(first.manager);
+    first.manager.start(code, host.playerId);
+    first.manager.leave(code, maya.playerId);
+    first.manager.close();
+    first.store.close();
+    const second = setup(file);
+    second.manager.load();
+    const view = second.manager.viewFor(code, host.playerId);
+    expect(view.members.find((m) => m.id === maya.playerId)).toMatchObject({ isBot: true, name: "Maya" });
+    second.manager.close();
+    second.store.close();
   });
 });
 
@@ -457,6 +513,45 @@ describe("chat", () => {
     expect(history).toHaveLength(CHAT_HISTORY_LIMIT);
     expect(history[0]!.text).toBe("msg 10");
     expect(history.at(-1)!.text).toBe(`msg ${CHAT_HISTORY_LIMIT + 9}`);
+  });
+});
+
+describe("Play with Bots", () => {
+  it("creates a fresh room with the chosen bots and settings, started at once, you as host", () => {
+    const { manager, clock } = setup();
+    const a = manager.createPracticeRoom("Alex", DEFAULT_AVATAR, { bots: 9, botDifficulty: "hard", turnTimer: 30 });
+    const view = manager.viewFor(a.code, a.playerId);
+    expect(view.hostId).toBe(a.playerId);
+    expect(view.members).toHaveLength(10);
+    expect(view.members.filter((m) => m.isBot).every((m) => m.difficulty === "hard")).toBe(true);
+    expect(view.session.settings).toEqual({ turnTimer: 30, botDifficulty: "hard" });
+    expect(roundInProgress(manager.sessionOf(a.code)!)).toBe(true);
+    expect(view.session.game!.hand).toHaveLength(7);
+
+    // It plays to the end like any room, and the next one gets a new code.
+    manager.disconnect(a.code, a.playerId);
+    runUntilRoundEnds(manager, a.code, clock);
+    expect(manager.sessionOf(a.code)!.game!.winnerId).not.toBeNull();
+    manager.leave(a.code, a.playerId);
+    expect(manager.hasRoom(a.code)).toBe(false); // only bots were left
+    const b = manager.createPracticeRoom("Alex", DEFAULT_AVATAR, { bots: 1, botDifficulty: "easy", turnTimer: 0 });
+    expect(b.code).not.toBe(a.code);
+    expect(manager.viewFor(b.code, b.playerId).members).toHaveLength(2);
+  });
+
+  it("rejects bad options without leaving a room behind", () => {
+    const { manager, changes } = setup();
+    for (const options of [
+      { bots: 0, botDifficulty: "easy", turnTimer: 0 },
+      { bots: 10, botDifficulty: "easy", turnTimer: 0 },
+      { bots: 2.5, botDifficulty: "easy", turnTimer: 0 },
+      { bots: 2, botDifficulty: "nightmare", turnTimer: 0 },
+      { bots: 2, botDifficulty: "easy", turnTimer: 45 },
+      null,
+    ]) {
+      expect(() => manager.createPracticeRoom("Alex", DEFAULT_AVATAR, options)).toThrow();
+    }
+    expect(changes).toEqual([]); // no room was ever created
   });
 });
 

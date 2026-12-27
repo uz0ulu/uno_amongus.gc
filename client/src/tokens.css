@@ -3,6 +3,7 @@
   --bg: #151b23;
   --surface: #222a35;
   --surface-2: #2c3542;
+  --surface-3: #344050;
   --border: #323c4a;
   --text: #f4f1ec;
   --text-muted: #9aa4b2;
@@ -10,23 +11,28 @@
   --cream-text: #1b1f26;
   --maroon: #561d2c;
   --maroon-2: #6e2638;
+  --maroon-3: #7b2c41;
   --table: #b02a3a;
-  --table-deep: #8f1f2e;
+  --table-deep: #9c2333;
   --mint: #5fd39c;
+  --mint-bg: #1f3a32;
   --gold: #f5c94c;
-
-  --card-red: #a1263a;
-  --card-blue: #2777d3;
-  --card-green: #18a07a;
-  --card-yellow: #e9a92f;
-  --card-wild: #191d24;
+  --host-bg: #4e3528;
+  --host-text: #f5c98a;
+  --chat-mine: #23507e;
+  --danger: #e26d6d;
 
   --radius-sm: 12px;
   --radius-md: 16px;
   --radius-lg: 24px;
+  --radius-xl: 28px;
 
   --font-display: "Space Grotesk", system-ui, sans-serif;
-  --font-body: "Inter", system-ui, -apple-system, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+  --pad: 18px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 *,
@@ -45,4 +51,39 @@ body,
   font-family: var(--font-body);
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  overscroll-behavior: none;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+button:disabled {
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cream);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

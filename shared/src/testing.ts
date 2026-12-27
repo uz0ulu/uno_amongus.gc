@@ -2,11 +2,11 @@
  * Test-only helpers: build exact game states and run bot-vs-bot simulations.
  * Not exported from index.ts.
  */
-import { type Difficulty, botCallsLastCard, chooseBotAction } from "./bot.js";
+import { BOT_PROFILES, type Difficulty, between, chooseBotAction } from "./bot.js";
 import type { Card, CardKind, Color } from "./cards.js";
 import { type ActionContext, type GameState, applyAction, countCards, createGame } from "./engine.js";
 import { type Rng, createRng } from "./rng.js";
-import { LAST_CARD_GRACE_MS, OVERLOAD_THRESHOLD } from "./rules.js";
+import { LAST_CARD_CATCH_MS, LAST_CARD_PROTECT_MS, OVERLOAD_THRESHOLD } from "./rules.js";
 import { viewFor } from "./view.js";
 
 let nextId = 0;
@@ -61,6 +61,8 @@ export function makeState(spec: StateSpec): GameState {
     forcedCardId: null,
     lastCardDeclared: null,
     pendingLastCards: [],
+    lastCatch: null,
+    lastDeclare: null,
     winnerId: null,
     turnSeq: 0,
     deckSize: 0,
@@ -108,14 +110,31 @@ export function botStep(state: GameState, rng: Rng, now: number): GameState {
   if (!action) throw new Error(`Bot ${current.id} had no move on its own turn`);
   let next = applyAction(state, action, { rng, now });
 
+  // Same reaction model as the session: the owner may declare, others may try to catch.
   for (const pending of [...next.pendingLastCards]) {
     if (next.winnerId !== null) break;
-    const view = viewFor(next, pending.playerId);
-    if (botCallsLastCard(view, difficultyOf(pending.playerId), rng)) {
-      next = applyAction(next, { type: "callLastCard", playerId: pending.playerId }, { rng, now });
+    const start = pending.protectedUntil - LAST_CARD_PROTECT_MS;
+    const ownerProfile = BOT_PROFILES[difficultyOf(pending.playerId)];
+    const declareAt = rng() < ownerProfile.declare ? start + between(ownerProfile.declareDelay, rng) : Infinity;
+    let catchAt = Infinity;
+    let catcher: string | null = null;
+    for (const p of next.players) {
+      if (p.id === pending.playerId || p.eliminated) continue;
+      const profile = BOT_PROFILES[difficultyOf(p.id)];
+      if (rng() >= profile.catchChance) continue;
+      const at = pending.protectedUntil + between(profile.catchDelay, rng);
+      if (at < catchAt) {
+        catchAt = at;
+        catcher = p.id;
+      }
+    }
+    if (declareAt < catchAt && declareAt < pending.expiresAt) {
+      next = applyAction(next, { type: "callLastCard", playerId: pending.playerId }, { rng, now: declareAt });
+    } else if (catcher && catchAt < pending.expiresAt) {
+      next = applyAction(next, { type: "catchLastCard", playerId: catcher, targetId: pending.playerId }, { rng, now: catchAt });
     }
   }
-  return applyAction(next, { type: "tick" }, { rng, now: now + LAST_CARD_GRACE_MS });
+  return applyAction(next, { type: "tick" }, { rng, now: now + LAST_CARD_PROTECT_MS + LAST_CARD_CATCH_MS });
 }
 
 export function simulate(playerCount: number, seed: number, maxSteps = 20_000) {
@@ -127,7 +146,7 @@ export function simulate(playerCount: number, seed: number, maxSteps = 20_000) {
   while (state.winnerId === null && steps < maxSteps) {
     steps++;
     const before = state.players.filter((p) => p.eliminated).length;
-    state = botStep(state, rng, steps * 1000);
+    state = botStep(state, rng, steps * 10_000);
     eliminations += state.players.filter((p) => p.eliminated).length - before;
     checkInvariants(state);
   }

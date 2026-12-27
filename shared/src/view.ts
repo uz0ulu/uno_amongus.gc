@@ -1,5 +1,5 @@
 import type { Card } from "./cards.js";
-import { type GameState, type PendingLastCard, tableOf } from "./engine.js";
+import { type GameState, type LastCatch, type PendingLastCard, tableOf } from "./engine.js";
 import type { TableState } from "./rules.js";
 
 export interface SeatView {
@@ -25,6 +25,8 @@ export interface PlayerView extends TableState {
   /** You pressed Last card this turn. */
   lastCardDeclared: boolean;
   pendingLastCards: PendingLastCard[];
+  lastCatch: LastCatch | null;
+  lastDeclare: { playerId: string; at: number } | null;
   winnerId: string | null;
   turnSeq: number;
 }
@@ -58,6 +60,8 @@ function buildView(state: GameState, playerId: string, hand: Card[]): PlayerView
     forcedCardId: isMyTurn ? state.forcedCardId : null,
     lastCardDeclared: isMyTurn && state.lastCardDeclared === playerId,
     pendingLastCards: state.pendingLastCards.map((p) => ({ ...p })),
+    lastCatch: state.lastCatch ? { ...state.lastCatch } : null,
+    lastDeclare: state.lastDeclare ? { ...state.lastDeclare } : null,
     winnerId: state.winnerId,
     turnSeq: state.turnSeq,
   };

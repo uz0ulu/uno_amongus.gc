@@ -7,10 +7,12 @@ import { RoomError, type RoomManager } from "./rooms.js";
  *   room:create { name, avatar }      → { code, playerId, token }
  *   room:join   { code, name, avatar } → { code, playerId, token }
  *   room:resume { code, token }       → { code, playerId }
+ *   room:practice { name, avatar, options: { bots, botDifficulty, turnTimer } },
  *   room:leave, room:start, room:addBot, room:removeBot { botId },
  *   room:settings { turnTimer?, botDifficulty? }, room:ready { ready },
  *   room:profile { name?, avatar? },
  *   game:play { cardId, color?, targetId?, declareLastCard? }, game:draw, game:lastCard,
+ *   game:catch { targetId },
  *   chat:send { text }
  *
  * Server → client:
@@ -113,6 +115,12 @@ export function attachSockets(io: Server, manager: RoomManager): void {
       return joined;
     });
 
+    handle("room:practice", (body) => {
+      const joined = manager.createPracticeRoom(body.name, body.avatar, body.options);
+      bind(joined.code, joined.playerId);
+      return joined;
+    });
+
     handle("room:join", (body) => {
       const joined = manager.joinRoom(body.code, body.name, body.avatar);
       bind(joined.code, joined.playerId);
@@ -144,6 +152,7 @@ export function attachSockets(io: Server, manager: RoomManager): void {
     handle("game:play", inRoom((code, playerId, body) => manager.play(code, playerId, "play", body)));
     handle("game:draw", inRoom((code, playerId) => manager.play(code, playerId, "draw", undefined)));
     handle("game:lastCard", inRoom((code, playerId) => manager.play(code, playerId, "lastCard", undefined)));
+    handle("game:catch", inRoom((code, playerId, body) => manager.play(code, playerId, "catch", body)));
 
     handle(
       "chat:send",

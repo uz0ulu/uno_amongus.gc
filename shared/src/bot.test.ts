@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EASY_BOT_LAST_CARD_CHANCE, botCallsLastCard, chooseBotAction } from "./bot.js";
+import { BOT_PROFILES, chooseBotAction } from "./bot.js";
 import type { Card } from "./cards.js";
 import { type GameState, applyAction, createGame, tableOf } from "./engine.js";
 import { createRng } from "./rng.js";
@@ -117,38 +117,41 @@ describe("hard bot: normal play", () => {
     expect(["p1", "p2"]).toContain(easyMove?.type === "play" ? easyMove.targetId : undefined);
   });
 
-  it("declares Last card when going down to one card", () => {
+  it("declares Last card with the play that leaves one card, as reliably as its profile says", () => {
     const red3 = num("red", 3);
-    expect(hard(makeState({ hands: [[red3, num("blue", 1)], blues(5)] }))).toMatchObject({
-      cardId: red3.id,
-      declareLastCard: true,
-    });
+    const s = makeState({ hands: [[red3, num("blue", 1)], blues(5)] });
+    const sure = () => 0;
+    const never = () => 0.999;
+    expect(chooseBotAction(viewFor(s, "p0"), "hard", sure)).toMatchObject({ cardId: red3.id, declareLastCard: true });
+    expect(chooseBotAction(viewFor(s, "p0"), "hard", never)).toMatchObject({ cardId: red3.id, declareLastCard: false });
     const sweep = colored("sweep", "red");
-    expect(hard(makeState({ hands: [[sweep, num("red", 1), num("blue", 2)], blues(5)] }))).toMatchObject({
-      cardId: sweep.id,
-      declareLastCard: true,
-    });
+    const swept = makeState({ hands: [[sweep, num("red", 1), num("blue", 2)], blues(5)] });
+    expect(chooseBotAction(viewFor(swept, "p0"), "hard", sure)).toMatchObject({ cardId: sweep.id, declareLastCard: true });
+    // Over many plays, easy bots forget far more often than hard ones.
+    const rate = (d: "easy" | "hard") => {
+      const rng = createRng(3);
+      let n = 0;
+      for (let i = 0; i < 2000; i++) {
+        const a = chooseBotAction(viewFor(s, "p0"), d, rng);
+        if (a?.type === "play" && a.declareLastCard) n++;
+      }
+      return n / 2000;
+    };
+    expect(rate("easy")).toBeCloseTo(BOT_PROFILES.easy.advanceDeclare, 1);
+    expect(rate("hard")).toBeCloseTo(BOT_PROFILES.hard.advanceDeclare, 1);
   });
 });
 
-describe("bots: Last card during the grace period", () => {
-  const pending = () => {
-    const s = makeState({ hands: [blues(3), [num("blue", 1)]] });
-    s.pendingLastCards = [{ playerId: "p1", deadline: 3000 }];
-    return s;
-  };
-
-  it("hard bots always press it", () => {
-    expect(botCallsLastCard(viewFor(pending(), "p1"), "hard", () => 0.99)).toBe(true);
-  });
-
-  it("easy bots sometimes forget", () => {
-    expect(botCallsLastCard(viewFor(pending(), "p1"), "easy", () => EASY_BOT_LAST_CARD_CHANCE - 0.01)).toBe(true);
-    expect(botCallsLastCard(viewFor(pending(), "p1"), "easy", () => EASY_BOT_LAST_CARD_CHANCE + 0.01)).toBe(false);
-  });
-
-  it("do nothing without a pending Last card", () => {
-    expect(botCallsLastCard(viewFor(pending(), "p0"), "hard", () => 0)).toBe(false);
+describe("bots: reaction profiles", () => {
+  it("easy bots are slower and less reliable than hard bots", () => {
+    const { easy, hard } = BOT_PROFILES;
+    expect(easy.declare).toBeLessThan(hard.declare);
+    expect(easy.advanceDeclare).toBeLessThan(hard.advanceDeclare);
+    expect(easy.catchChance).toBeLessThan(hard.catchChance);
+    expect(easy.turnDelay[0]).toBeGreaterThan(hard.turnDelay[0]);
+    expect(easy.catchDelay[0]).toBeGreaterThan(hard.catchDelay[0]);
+    // Easy bots sometimes forget even with the chance of a later declaration.
+    expect(easy.declare).toBeLessThan(1);
   });
 });
 
@@ -172,6 +175,29 @@ describe("bots never see hidden cards", () => {
     const text = JSON.stringify(viewFor(s, "p0"));
     for (const c of [...s.players[1]!.hand, ...s.players[2]!.hand, ...s.drawPile]) {
       expect(text).not.toContain(`"${c.id}"`);
+    }
+  });
+});
+
+describe("drawing one card at a time", () => {
+  it("a stuck bot draws one card, then plays it on its next move if it matches", () => {
+    const red2 = num("red", 2);
+    const s = makeState({ hands: [blues(3), blues(3)], draw: [num("blue", 1), red2, num("green", 9)] });
+    const rng = createRng(5);
+    for (const difficulty of ["easy", "hard"] as const) {
+      let state = s;
+      const first = chooseBotAction(viewFor(state, "p0"), difficulty, rng)!;
+      expect(first.type).toBe("draw");
+      state = applyAction(state, first, { rng, now: 0 });
+      expect(state.players[0]!.hand).toHaveLength(4); // blue 1, no match, still p0's turn
+      expect(state.turn).toBe(0);
+      state = applyAction(state, chooseBotAction(viewFor(state, "p0"), difficulty, rng)!, { rng, now: 0 });
+      expect(state.players[0]!.hand).toHaveLength(5); // red 2, waiting to be played
+      expect(state.forcedCardId).toBe(red2.id);
+      const play = chooseBotAction(viewFor(state, "p0"), difficulty, rng)!;
+      expect(play).toMatchObject({ type: "play", cardId: red2.id });
+      state = applyAction(state, play, { rng, now: 0 });
+      expect(state.turn).toBe(1);
     }
   });
 });

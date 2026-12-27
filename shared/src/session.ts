@@ -4,9 +4,9 @@
  * Pure and JSON-serializable like the engine, so the server can persist it to
  * SQLite and drive it with a single timer (see nextWakeAt).
  */
-import { type Difficulty, botCallsLastCard, chooseBotAction } from "./bot.js";
-import { type Action, type ActionContext, type GameState, applyAction, createGame } from "./engine.js";
-import { MAX_PLAYERS, MIN_PLAYERS } from "./rules.js";
+import { BOT_PROFILES, type Difficulty, between, chooseBotAction } from "./bot.js";
+import { type Action, type ActionContext, GameError, type GameState, applyAction, createGame } from "./engine.js";
+import { LAST_CARD_PROTECT_MS, MAX_PLAYERS, MIN_PLAYERS } from "./rules.js";
 import { type PlayerView, spectatorView, viewFor } from "./view.js";
 
 export const TURN_TIMER_CHOICES = [0, 15, 30, 60] as const;
@@ -44,6 +44,18 @@ export interface Session {
   turnStartedAt: number;
   lastActionAt: number;
   lastWinnerId: string | null;
+  /** Thinking time before the current bot moves (absent in older saves: AUTOPILOT_DELAY_MS). */
+  nextMoveDelayMs?: number;
+  /** Bots' scheduled last-card declarations and catches (absent in older saves). */
+  reactions?: Reaction[];
+}
+
+/** A bot's planned reaction to someone reaching one card. Runs as a normal action when due. */
+export interface Reaction {
+  kind: "declare" | "catch";
+  botId: string;
+  targetId: string;
+  at: number;
 }
 
 export type SessionErrorCode =
@@ -124,6 +136,21 @@ export function removePlayer(session: Session, id: string, now: number): Session
   return s;
 }
 
+/**
+ * A player left for good during a round: a bot (at the room's difficulty) takes over their
+ * seat and hand so everyone else can keep playing.
+ */
+export function handOverToBot(session: Session, id: string, now: number): Session {
+  const s = clone(session);
+  const seat = findSeat(s, id);
+  if (!seat) throw new SessionError("unknown_player");
+  seat.isBot = true;
+  seat.difficulty = s.settings.botDifficulty;
+  seat.connected = true;
+  s.lastActionAt = now;
+  return s;
+}
+
 export function setConnected(session: Session, id: string, connected: boolean, now: number): Session {
   const s = clone(session);
   if (!findSeat(s, id)) throw new SessionError("unknown_player");
@@ -182,10 +209,10 @@ export function act(session: Session, action: Action, ctx: ActionContext): Sessi
   if (!session.game) throw new SessionError("no_round");
   const s = clone(session);
   const before = s.game!;
-  let game = applyAction(before, action, ctx);
-  game = botsPressLastCard(s, game, ctx);
+  const game = applyAction(before, action, ctx);
 
-  if (action.type !== "tick") s.lastActionAt = ctx.now;
+  // Only moves reset the thinking clock; declarations and catches don't hold up the turn.
+  if (action.type === "play" || action.type === "draw") s.lastActionAt = ctx.now;
   if (game.turnSeq !== before.turnSeq) {
     s.turnStartedAt = ctx.now;
     s.lastActionAt = ctx.now;
@@ -196,20 +223,46 @@ export function act(session: Session, action: Action, ctx: ActionContext): Sessi
     s.lastWinnerId = game.winnerId;
   }
   s.game = game;
+  s.reactions = planReactions(s, before, game, ctx);
+  if (action.type === "play" || action.type === "draw") {
+    const seat = s.seats.find((x) => x.id === game.players[game.turn]!.id);
+    s.nextMoveDelayMs = seat?.isBot ? between(BOT_PROFILES[seat.difficulty ?? "easy"].turnDelay, ctx.rng) : AUTOPILOT_DELAY_MS;
+  }
   return s;
 }
 
-function botsPressLastCard(s: Session, game: GameState, ctx: ActionContext): GameState {
-  let next = game;
-  for (const pending of game.pendingLastCards) {
-    if (next.winnerId !== null) break;
-    const seat = s.seats.find((x) => x.id === pending.playerId);
-    if (!seat?.isBot) continue;
-    if (botCallsLastCard(viewFor(next, seat.id), seat.difficulty ?? "easy", ctx.rng)) {
-      next = applyAction(next, { type: "callLastCard", playerId: seat.id }, ctx);
+/**
+ * When someone newly reaches one undeclared card, decide (from public information only)
+ * whether and when each bot reacts: the owner may declare, other bots may try to catch.
+ * Humans and bots share the same windows; a bot's catch is refused during the protected
+ * period exactly like a human's.
+ */
+function planReactions(s: Session, before: GameState, after: GameState, ctx: ActionContext): Reaction[] {
+  if (after.winnerId !== null) return [];
+  const live = (s.reactions ?? []).filter((r) => after.pendingLastCards.some((p) => p.playerId === r.targetId));
+  const fresh = after.pendingLastCards.filter(
+    (p) => !before.pendingLastCards.some((q) => q.playerId === p.playerId && q.protectedUntil === p.protectedUntil),
+  );
+  for (const pending of fresh) {
+    const startedAt = pending.protectedUntil - LAST_CARD_PROTECT_MS;
+    const owner = s.seats.find((x) => x.id === pending.playerId);
+    if (owner?.isBot) {
+      const profile = BOT_PROFILES[owner.difficulty ?? "easy"];
+      if (ctx.rng() < profile.declare) {
+        live.push({ kind: "declare", botId: owner.id, targetId: owner.id, at: startedAt + between(profile.declareDelay, ctx.rng) });
+      }
+    }
+    for (const player of after.players) {
+      if (player.id === pending.playerId || player.eliminated) continue;
+      const seat = s.seats.find((x) => x.id === player.id);
+      if (!seat?.isBot) continue;
+      const profile = BOT_PROFILES[seat.difficulty ?? "easy"];
+      if (ctx.rng() < profile.catchChance) {
+        live.push({ kind: "catch", botId: seat.id, targetId: pending.playerId, at: pending.protectedUntil + between(profile.catchDelay, ctx.rng) });
+      }
     }
   }
-  return next;
+  return live.sort((a, b) => a.at - b.at);
 }
 
 // ---------------------------------------------------------------------------
@@ -226,24 +279,48 @@ export function autopilotDueAt(session: Session): number | null {
   if (!roundInProgress(session)) return null;
   const game = session.game!;
   const seat = session.seats.find((x) => x.id === game.players[game.turn]!.id);
-  if (!seat || seat.isBot || !seat.connected) return session.lastActionAt + AUTOPILOT_DELAY_MS;
-  return turnDeadline(session);
+  if (seat?.isBot) return session.lastActionAt + (session.nextMoveDelayMs ?? AUTOPILOT_DELAY_MS);
+  if (!seat || !seat.connected) return session.lastActionAt + AUTOPILOT_DELAY_MS;
+  // A timed-out turn may need several single-card draws: pace them like a bot's moves.
+  const deadline = turnDeadline(session);
+  return deadline === null ? null : Math.max(deadline, session.lastActionAt + AUTOPILOT_DELAY_MS);
 }
 
-/** The next time tick() has something to do: an autopilot move or a Last card deadline. */
+/** The next time tick() has something to do: a bot reaction, a catch window closing or an autopilot move. */
 export function nextWakeAt(session: Session): number | null {
   if (!roundInProgress(session)) return null;
-  const times = session.game!.pendingLastCards.map((p) => p.deadline);
+  // An old save may hold pending entries without expiresAt: wake now so tick() clears them.
+  const times = [
+    ...session.game!.pendingLastCards.map((p) => (typeof p.expiresAt === "number" ? p.expiresAt : 0)),
+    ...(session.reactions ?? []).map((r) => r.at),
+  ];
   const due = autopilotDueAt(session);
   if (due !== null) times.push(due);
   return times.length ? Math.min(...times) : null;
 }
 
-/** Applies due Last card penalties, then plays one autopilot move if one is due. */
+/** Runs due bot reactions, closes expired catch windows, then plays one autopilot move if due. */
 export function tick(session: Session, ctx: ActionContext): Session {
   if (!roundInProgress(session)) return session;
   let s = session;
-  if (s.game!.pendingLastCards.some((p) => p.deadline <= ctx.now)) {
+  const dueReactions = (s.reactions ?? []).filter((r) => r.at <= ctx.now);
+  if (dueReactions.length > 0) {
+    s = { ...s, reactions: (s.reactions ?? []).filter((r) => r.at > ctx.now) };
+    for (const r of dueReactions) {
+      if (!roundInProgress(s)) break;
+      const action: Action =
+        r.kind === "declare"
+          ? { type: "callLastCard", playerId: r.botId }
+          : { type: "catchLastCard", playerId: r.botId, targetId: r.targetId };
+      try {
+        s = act(s, action, ctx);
+      } catch (err) {
+        // Someone declared or caught first, or the window closed: nothing to do.
+        if (!(err instanceof GameError)) throw err;
+      }
+    }
+  }
+  if (roundInProgress(s) && s.game!.pendingLastCards.some((p) => !(p.expiresAt > ctx.now))) {
     s = act(s, { type: "tick" }, ctx);
   }
   const due = autopilotDueAt(s);
