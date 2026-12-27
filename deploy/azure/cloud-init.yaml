@@ -131,7 +131,10 @@ write_files:
 
   # Guard 1: Docker (and so every container, whatever its restart policy)
   # cannot run unless the data disk is mounted, and stops if it goes away.
-  - path: /etc/systemd/system/docker.service.d/10-require-data-disk.conf
+  # Staged here; runcmd installs it into docker.service.d once the disk is
+  # ready, so installing docker.io on first boot does not wait on a disk that
+  # is not formatted yet.
+  - path: /opt/spitedeck/docker-require-data-disk.conf
     content: |
       [Unit]
       Requires=mnt-spitedeck.mount
@@ -267,6 +270,8 @@ runcmd:
   - /usr/local/sbin/spitedeck-prepare-disk
   - systemctl daemon-reload
   - systemctl enable --now mnt-spitedeck.mount
+  - install -D -m 0644 /opt/spitedeck/docker-require-data-disk.conf /etc/systemd/system/docker.service.d/10-require-data-disk.conf
+  - systemctl daemon-reload
   - systemctl enable docker.service
   - systemctl start docker.service
   - systemctl enable --now spitedeck.service spitedeck-update.timer spitedeck-backup.timer

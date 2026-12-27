@@ -3,6 +3,19 @@
 Run each step in **Azure Cloud Shell (Bash)**. Steps 1 and 2 create nothing
 billable. Step 3 is the first one that costs money.
 
+## Quick path (scripts)
+
+```bash
+git clone https://github.com/uz0ulu/uno_amongus.gc ~/spitedeck-src && cd ~/spitedeck-src
+bash deploy/azure/preflight.sh     # read-only: region, sizes, quotas, hostname, image, live prices
+bash deploy/azure/provision.sh     # billable: shows plan + cost, creates only if you type CREATE
+bash deploy/azure/verify.sh all    # status, multiplayer, restarts, off-VM backup, no-disk guard
+```
+
+`preflight.sh` picks the first size that is available with quota, in order
+B2ats_v2 (AMD), B2pts_v2 (ARM), B1s, and saves the plan in `~/spitedeck.env`.
+The sections below are the same steps by hand.
+
 ```
 GitHub push to main ─▶ Actions: typecheck, tests, build Dockerfile.railway
                         └▶ ghcr.io/uz0ulu/spitedeck:main
