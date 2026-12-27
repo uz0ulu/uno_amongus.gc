@@ -1,12 +1,20 @@
 # On every push to main:
-#   1. typecheck + unit/integration tests
-#   2. build the production image (Dockerfile.railway) natively for
-#      linux/amd64 and linux/arm64, start each one and run the multiplayer +
-#      restart/persistence smoke test against it
-#   3. only if both pass, publish those exact images as one multi-arch tag,
-#      ghcr.io/uz0ulu/spitedeck:main
+#   1. test:    typecheck + unit/integration tests
+#   2. image:   build the production image (Dockerfile.railway) natively for
+#               linux/amd64 and linux/arm64 into an image file, load that file,
+#               start it and run the multiplayer + restart/persistence smoke
+#               test. The tested file is kept as an artifact.
+#   3. publish: only if BOTH image jobs passed, upload those exact tested files
+#               one after the other (no concurrent uploads), with bounded
+#               retries, then publish them as one multi-arch tag,
+#               ghcr.io/uz0ulu/spitedeck:main
 # The Azure VM checks for a new :main every two minutes and switches only if it
 # passes its health check, so GitHub never needs login access to the server.
+#
+# Uploads use skopeo straight from the image file rather than `docker push`:
+# `docker push` reads the runner's local image store, which (with Docker's
+# containerd image store) may lack the compressed layer blobs of a loaded build,
+# which the registry then rejects as "unknown blob".
 name: Build and publish
 
 on:
@@ -39,7 +47,8 @@ jobs:
   image:
     needs: test
     strategy:
-      fail-fast: true
+      # Let both architectures finish, so one failure doesn't hide the other.
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -49,7 +58,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
-      packages: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -66,14 +74,20 @@ jobs:
           context: .
           file: Dockerfile.railway
           platforms: linux/${{ matrix.arch }}
-          load: true
           provenance: false
+          sbom: false
           tags: spitedeck:test
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+          outputs: type=docker,dest=${{ runner.temp }}/spitedeck-${{ matrix.arch }}.tar
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+
+      - name: Load the image file
+        run: |
+          docker load -i "$RUNNER_TEMP/spitedeck-${{ matrix.arch }}.tar"
+          docker image inspect spitedeck:test --format 'loaded {{.Id}} {{.Os}}/{{.Architecture}}'
 
       - name: Smoke test the image
         run: |
@@ -94,18 +108,58 @@ jobs:
         if: always()
         run: docker logs sd 2>&1 | tail -50 || true
 
-      - name: Push the tested image
-        run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker tag spitedeck:test "$IMAGE:sha-${{ github.sha }}-${{ matrix.arch }}"
-          docker push "$IMAGE:sha-${{ github.sha }}-${{ matrix.arch }}"
+      - name: Keep the tested image file
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/spitedeck-${{ matrix.arch }}.tar
+          retention-days: 3
+          if-no-files-found: error
 
   publish:
+    # Runs only if test and both image jobs succeeded.
     needs: image
     runs-on: ubuntu-24.04
     permissions:
       packages: write
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+          merge-multiple: true
+
+      - name: Tools
+        run: |
+          command -v skopeo >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q skopeo; }
+          skopeo --version
+          ls -l "$RUNNER_TEMP/images"
+
+      - name: Upload the tested images (one at a time, with retries)
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -uo pipefail
+          SHA=${{ github.sha }}
+          for ARCH in amd64 arm64; do
+            SRC="docker-archive:$RUNNER_TEMP/images/spitedeck-$ARCH.tar"
+            DEST="docker://$IMAGE:sha-$SHA-$ARCH"
+            for ATTEMPT in 1 2 3 4; do
+              echo "::group::upload $ARCH, attempt $ATTEMPT"
+              if skopeo copy --retry-times 2 --dest-creds "$GHCR_USER:$GHCR_TOKEN" "$SRC" "$DEST"; then
+                echo "::endgroup::"; echo "uploaded $ARCH"; break
+              fi
+              echo "::endgroup::"
+              if [ "$ATTEMPT" = 4 ]; then echo "::error::upload of $ARCH failed after 4 attempts"; exit 1; fi
+              WAIT=$((15 * 2 ** (ATTEMPT - 1)))   # 15s, 30s, 60s
+              echo "upload of $ARCH failed; retrying in ${WAIT}s"; sleep "$WAIT"
+            done
+            # The registry must now serve it, with the right architecture.
+            GOT=$(skopeo inspect --creds "$GHCR_USER:$GHCR_TOKEN" --format '{{.Os}}/{{.Architecture}}' "$DEST")
+            [ "$GOT" = "linux/$ARCH" ] || { echo "::error::registry has $GOT for $ARCH"; exit 1; }
+          done
+
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -116,7 +170,14 @@ jobs:
         run: |
           set -euo pipefail
           SHA=${{ github.sha }}
-          docker buildx imagetools create \
-            -t "$IMAGE:main" -t "$IMAGE:sha-$SHA" \
-            "$IMAGE:sha-$SHA-amd64" "$IMAGE:sha-$SHA-arm64"
+          for ATTEMPT in 1 2 3; do
+            docker buildx imagetools create \
+              -t "$IMAGE:sha-$SHA" -t "$IMAGE:main" \
+              "$IMAGE:sha-$SHA-amd64" "$IMAGE:sha-$SHA-arm64" && break
+            [ "$ATTEMPT" = 3 ] && exit 1
+            sleep $((15 * ATTEMPT))
+          done
           docker buildx imagetools inspect "$IMAGE:main"
+          PLATFORMS=$(docker buildx imagetools inspect --raw "$IMAGE:main" | jq -r '[.manifests[].platform | "\(.os)/\(.architecture)"] | sort | join(" ")')
+          echo "platforms: $PLATFORMS"
+          [ "$PLATFORMS" = "linux/amd64 linux/arm64" ] || { echo "::error::unexpected platforms: $PLATFORMS"; exit 1; }
