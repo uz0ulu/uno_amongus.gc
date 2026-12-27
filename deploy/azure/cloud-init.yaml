@@ -1,0 +1,272 @@
+#cloud-config
+# First-boot setup for the SpiteDeck VM (Ubuntu 24.04 LTS).
+# Before passing this to `az vm create --custom-data`, replace __SITE_HOST__
+# with the VM's public hostname and __BACKUP_ACCOUNT__ with the backup storage
+# account name (see deploy/azure/README.md).
+#
+# The game must never start without its data disk, or it would serve an empty
+# database on the OS disk. Three independent guards:
+#   1. Docker itself requires the data-disk mount (systemd Requires/BindsTo):
+#      if the disk does not mount, Docker and every container stay down.
+#   2. Bind mounts use create_host_path: false, so Docker will not invent an
+#      empty /mnt/spitedeck/data on the OS disk.
+#   3. The app container refuses to start unless /data holds the marker file
+#      written when the data disk was formatted.
+package_update: true
+package_upgrade: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - sqlite3
+  - unattended-upgrades
+
+write_files:
+  - path: /opt/spitedeck/compose.yaml
+    permissions: "0644"
+    content: |
+      services:
+        app:
+          image: ghcr.io/uz0ulu/spitedeck:main
+          restart: unless-stopped
+          init: true
+          environment:
+            NODE_ENV: production
+            PORT: "8080"
+            DATA_DIR: /data
+          command:
+            - sh
+            - -c
+            - "[ -f /data/.spitedeck-volume ] || { echo 'SpiteDeck data disk is not mounted at /data: refusing to start' >&2; exit 78; }; exec node server/dist/index.js"
+          volumes:
+            - type: bind
+              source: /mnt/spitedeck/data
+              target: /data
+              bind: { create_host_path: false }
+          healthcheck:
+            test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+            interval: 15s
+            timeout: 5s
+            retries: 3
+            start_period: 20s
+          logging:
+            driver: local
+            options: { max-size: "10m", max-file: "3" }
+        caddy:
+          image: caddy:2
+          restart: unless-stopped
+          depends_on: [app]
+          ports:
+            - "80:80"
+            - "443:443"
+            - "443:443/udp"
+          volumes:
+            - type: bind
+              source: /opt/spitedeck/Caddyfile
+              target: /etc/caddy/Caddyfile
+              read_only: true
+            - type: bind
+              source: /mnt/spitedeck/caddy
+              target: /data
+              bind: { create_host_path: false }
+          logging:
+            driver: local
+            options: { max-size: "10m", max-file: "3" }
+
+  - path: /opt/spitedeck/Caddyfile
+    permissions: "0644"
+    content: |
+      # Caddy gets and renews the Let's Encrypt certificate automatically.
+      # WebSockets (Socket.IO) pass through reverse_proxy with no extra setup.
+      __SITE_HOST__ {
+        encode gzip
+        reverse_proxy app:8080
+        header Strict-Transport-Security "max-age=31536000"
+      }
+
+  - path: /etc/spitedeck/backup.env
+    permissions: "0644"
+    content: |
+      # Off-VM backup target: Azure Storage account, reached with the VM's
+      # managed identity (no keys stored on the VM).
+      BACKUP_ACCOUNT=__BACKUP_ACCOUNT__
+      BACKUP_CONTAINER=backups
+
+  - path: /usr/local/sbin/spitedeck-prepare-disk
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      # First boot only: find the data disk at LUN 0 and format it if it is
+      # blank. Never formats a disk that already has a filesystem.
+      set -euo pipefail
+      [ -e /dev/disk/by-label/spitedeck-data ] && exit 0
+      DEV=""
+      for i in $(seq 1 60); do
+        for p in /dev/disk/azure/data/by-lun/0 /dev/disk/azure/scsi1/lun0; do [ -e "$p" ] && DEV=$(readlink -f "$p") && break 2; done
+        sleep 2
+      done
+      [ -n "$DEV" ] || { echo "data disk (LUN 0) not found" >&2; exit 1; }
+      if blkid "$DEV" >/dev/null 2>&1; then
+        echo "$DEV already has a filesystem but not the spitedeck-data label; not touching it" >&2; exit 1
+      fi
+      mkfs.ext4 -q -L spitedeck-data "$DEV"
+      udevadm settle
+      mkdir -p /mnt/spitedeck
+      mount -L spitedeck-data /mnt/spitedeck
+      mkdir -p /mnt/spitedeck/data /mnt/spitedeck/caddy /mnt/spitedeck/backups
+      echo "SpiteDeck data disk, formatted $(date -u +%FT%TZ)" > /mnt/spitedeck/data/.spitedeck-volume
+      umount /mnt/spitedeck
+
+  - path: /etc/systemd/system/mnt-spitedeck.mount
+    content: |
+      [Unit]
+      Description=SpiteDeck data disk
+      [Mount]
+      What=/dev/disk/by-label/spitedeck-data
+      Where=/mnt/spitedeck
+      Type=ext4
+      Options=defaults,noatime
+      TimeoutSec=60
+      [Install]
+      WantedBy=multi-user.target
+
+  # Guard 1: Docker (and so every container, whatever its restart policy)
+  # cannot run unless the data disk is mounted, and stops if it goes away.
+  - path: /etc/systemd/system/docker.service.d/10-require-data-disk.conf
+    content: |
+      [Unit]
+      Requires=mnt-spitedeck.mount
+      BindsTo=mnt-spitedeck.mount
+      After=mnt-spitedeck.mount
+
+  - path: /usr/local/bin/spitedeck-update
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      # Pulls the latest image from main. Switches only when it is new, and goes
+      # back to the previous image if the new one fails its health check.
+      set -uo pipefail
+      cd /opt/spitedeck
+      IMG=ghcr.io/uz0ulu/spitedeck:main
+      STATE=/var/lib/spitedeck; mkdir -p "$STATE"
+      docker pull -q "$IMG" >/dev/null || exit 0
+      NEW=$(docker image inspect -f '{{.Id}}' "$IMG")
+      CUR=$(docker inspect -f '{{.Image}}' spitedeck-app-1 2>/dev/null || true)
+      [ "$NEW" = "$CUR" ] && exit 0
+      [ "$NEW" = "$(cat $STATE/bad 2>/dev/null)" ] && exit 0
+      echo "deploying $NEW (was ${CUR:-none})"
+      docker compose -p spitedeck up -d --no-deps --pull never app
+      for i in $(seq 1 30); do
+        H=$(docker inspect -f '{{.State.Health.Status}}' spitedeck-app-1 2>/dev/null)
+        [ "$H" = healthy ] && { echo "healthy"; [ -n "$CUR" ] && echo "$CUR" > $STATE/previous; docker image prune -f >/dev/null; exit 0; }
+        sleep 4
+      done
+      echo "new image unhealthy; rolling back" >&2
+      echo "$NEW" > $STATE/bad
+      if [ -n "$CUR" ]; then
+        docker tag "$CUR" "$IMG"
+        docker compose -p spitedeck up -d --no-deps --pull never app
+      fi
+      exit 1
+
+  - path: /usr/local/bin/spitedeck-backup
+    permissions: "0755"
+    content: |
+      #!/bin/bash
+      # Nightly backup: a consistent online copy of the SQLite database,
+      # checked for integrity, then uploaded OFF the VM to Azure Blob Storage
+      # (kept 30 days there by a lifecycle rule). A local copy is also kept on
+      # the data disk for 7 days for quick restores. Fails loudly if the
+      # off-VM upload does not succeed.
+      set -euo pipefail
+      . /etc/spitedeck/backup.env
+      mountpoint -q /mnt/spitedeck || { echo "data disk not mounted" >&2; exit 1; }
+      NAME=spitedeck-$(date -u +%Y%m%d-%H%M%S).sqlite
+      TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+      sqlite3 /mnt/spitedeck/data/among-us-gc.sqlite ".backup '$TMP/$NAME'"
+      [ "$(sqlite3 "$TMP/$NAME" 'pragma integrity_check')" = ok ] || { echo "integrity check failed" >&2; exit 1; }
+      gzip -9 "$TMP/$NAME"
+      FILE="$TMP/$NAME.gz"; SIZE=$(stat -c %s "$FILE")
+      TOKEN=$(curl -sf -H Metadata:true \
+        "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://storage.azure.com/" \
+        | python3 -c 'import sys,json; print(json.load(sys.stdin)["access_token"])')
+      URL="https://$BACKUP_ACCOUNT.blob.core.windows.net/$BACKUP_CONTAINER/$NAME.gz"
+      curl -sf -X PUT -T "$FILE" -H "Authorization: Bearer $TOKEN" -H "x-ms-version: 2023-11-03" \
+        -H "x-ms-blob-type: BlockBlob" -H "Content-Type: application/gzip" "$URL" >/dev/null
+      REMOTE=$(curl -sfI -H "Authorization: Bearer $TOKEN" -H "x-ms-version: 2023-11-03" "$URL" \
+        | tr -d '\r' | awk -F': ' 'tolower($1)=="content-length"{print $2}')
+      [ "$REMOTE" = "$SIZE" ] || { echo "uploaded size $REMOTE != local $SIZE" >&2; exit 1; }
+      cp "$FILE" /mnt/spitedeck/backups/
+      find /mnt/spitedeck/backups -name 'spitedeck-*.sqlite.gz' -mtime +7 -delete
+      date -u +%FT%TZ > /var/lib/spitedeck/last-offsite-backup
+      echo "backup ok: $NAME.gz ($SIZE bytes) uploaded to $BACKUP_ACCOUNT/$BACKUP_CONTAINER"
+
+  - path: /etc/systemd/system/spitedeck.service
+    content: |
+      [Unit]
+      Description=SpiteDeck (app + Caddy)
+      Requires=docker.service mnt-spitedeck.mount
+      After=docker.service mnt-spitedeck.mount network-online.target
+      Wants=network-online.target
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      WorkingDirectory=/opt/spitedeck
+      ExecStartPre=/usr/bin/test -f /mnt/spitedeck/data/.spitedeck-volume
+      ExecStart=/usr/bin/docker compose -p spitedeck up -d
+      [Install]
+      WantedBy=multi-user.target
+
+  - path: /etc/systemd/system/spitedeck-update.service
+    content: |
+      [Unit]
+      Description=SpiteDeck: deploy a new image from main
+      Requires=mnt-spitedeck.mount
+      After=spitedeck.service mnt-spitedeck.mount
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/spitedeck-update
+
+  - path: /etc/systemd/system/spitedeck-update.timer
+    content: |
+      [Unit]
+      Description=Check for a new SpiteDeck image every 2 minutes
+      [Timer]
+      OnBootSec=2min
+      OnUnitActiveSec=2min
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/systemd/system/spitedeck-backup.service
+    content: |
+      [Unit]
+      Description=SpiteDeck: nightly SQLite backup (off-VM)
+      Requires=mnt-spitedeck.mount
+      After=mnt-spitedeck.mount network-online.target
+      [Service]
+      Type=oneshot
+      ExecStartPre=/usr/bin/mkdir -p /var/lib/spitedeck
+      ExecStart=/usr/local/bin/spitedeck-backup
+
+  - path: /etc/systemd/system/spitedeck-backup.timer
+    content: |
+      [Unit]
+      Description=Nightly SpiteDeck backup
+      [Timer]
+      OnCalendar=*-*-* 09:30:00
+      Persistent=true
+      RandomizedDelaySec=10min
+      [Install]
+      WantedBy=timers.target
+
+  - path: /etc/docker/daemon.json
+    content: |
+      { "log-driver": "local" }
+
+runcmd:
+  - systemctl stop docker.socket docker.service
+  - /usr/local/sbin/spitedeck-prepare-disk
+  - systemctl daemon-reload
+  - systemctl enable --now mnt-spitedeck.mount
+  - systemctl enable docker.service
+  - systemctl start docker.service
+  - systemctl enable --now spitedeck.service spitedeck-update.timer spitedeck-backup.timer
