@@ -74,6 +74,7 @@ export function Sheet({
   children,
   footer,
   className = "",
+  onBackdrop,
 }: {
   title: string;
   subtitle?: string;
@@ -81,6 +82,8 @@ export function Sheet({
   children: ReactNode;
   footer?: ReactNode;
   className?: string;
+  /** What a tap on the dimmed screen does; closes the sheet by default. */
+  onBackdrop?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -91,7 +94,7 @@ export function Sheet({
   }, [onClose]);
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div className="sheet-backdrop" onClick={onBackdrop ?? onClose}>
       <div
         ref={ref}
         className={`sheet ${className}`}

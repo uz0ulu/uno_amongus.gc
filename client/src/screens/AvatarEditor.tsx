@@ -1,7 +1,7 @@
 import { AVATAR_OPTIONS, type Avatar as AvatarData } from "@gc/shared";
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
 import { Avatar } from "../components/Avatar";
-import { Header } from "../components/ui";
+import { CloseButton, Sheet } from "../components/ui";
 import { BACKGROUNDS, HAIR_COLORS, OUTFIT_COLORS, SKIN_TONES, darker, shadedSkin } from "../lib/palette";
 
 type Tab = "background" | "face" | "hair" | "expression" | "outfit" | "extras";
@@ -85,29 +85,24 @@ function Swatches<K extends "background" | "skinTone" | "hairColor" | "outfitCol
   );
 }
 
-export function AvatarEditor({
+/** Preview, tabs and options: the editor itself, shared by the side panel and the sheet. */
+export function AvatarEditorBody({
   name,
-  initial,
-  onSave,
-  onClose,
+  avatar,
+  onChange,
 }: {
   name: string;
-  initial: AvatarData;
-  onSave: (avatar: AvatarData) => void;
-  onClose: () => void;
+  avatar: AvatarData;
+  onChange: (next: AvatarData) => void;
 }) {
-  const [avatar, setAvatar] = useState(initial);
+  const setAvatar = onChange;
   const [tab, setTab] = useState<Tab>("face");
   const bg = AVATAR_OPTIONS.background;
   const skin = AVATAR_OPTIONS.skinTone;
   const base = SKIN_TONES[avatar.skinTone];
 
   return (
-    <div className="screen editor">
-      <Header icon="close" onIcon={onClose} />
-      <h1 className="title">Customize avatar</h1>
-      <p className="muted subtitle">Your profile stays saved on this phone.</p>
-
+    <div className="editor">
       <section className="editor__preview">
         <div className="editor__ring">
           <Avatar avatar={avatar} size={164} />
@@ -227,11 +222,80 @@ export function AvatarEditor({
         )}
       </div>
 
-      <div className="editor__footer">
-        <button type="button" className="button button--primary button--tall" onClick={() => onSave(avatar)}>
-          Save avatar
+    </div>
+  );
+}
+
+/**
+ * The avatar editor, opened from the player's own avatar on any screen. On laptops it is a
+ * compact panel on the left that leaves the table, piles, hand and controls usable; on
+ * phones a bottom sheet that scrolls inside itself and respects the safe areas. The draft
+ * lives with the caller, so "Back to game" can hide the editor and keep unsaved changes.
+ */
+export function AvatarPanel({
+  name,
+  avatar,
+  onChange,
+  onSave,
+  onCancel,
+  onMinimize,
+  wide,
+  saving,
+  error,
+}: {
+  name: string;
+  avatar: AvatarData;
+  onChange: (next: AvatarData) => void;
+  onSave: () => void;
+  /** Close button, Cancel and Escape: discard unsaved changes. */
+  onCancel: () => void;
+  /** Phone backdrop tap: hide the sheet, keeping the draft. */
+  onMinimize: () => void;
+  wide: boolean;
+  saving: boolean;
+  error: string | null;
+}) {
+  // Escape cancels, as in every sheet (the phone sheet handles it itself).
+  useEffect(() => {
+    if (!wide) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onCancel();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [wide, onCancel]);
+  const body = <AvatarEditorBody name={name} avatar={avatar} onChange={onChange} />;
+  const footer: ReactNode = (
+    <>
+      {error && (
+        <p className="field-error avatar-panel__error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="avatar-panel__actions">
+        <button type="button" className="button button--outline" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="button button--primary" onClick={onSave} disabled={saving}>
+          {saving ? "Saving…" : "Save Changes"}
         </button>
       </div>
-    </div>
+    </>
+  );
+
+  if (!wide) {
+    return (
+      <Sheet title="Customize avatar" onClose={onCancel} onBackdrop={onMinimize} className="sheet--avatar" footer={footer}>
+        {body}
+      </Sheet>
+    );
+  }
+  return (
+    <aside className="avatar-panel" role="dialog" aria-label="Customize avatar">
+      <div className="sheet__head avatar-panel__head">
+        <h2 className="sheet__title">Customize avatar</h2>
+        <CloseButton onClick={onCancel} dark />
+      </div>
+      <div className="avatar-panel__body">{body}</div>
+      <div className="sheet__footer">{footer}</div>
+    </aside>
   );
 }

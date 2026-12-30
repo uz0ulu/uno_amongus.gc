@@ -679,3 +679,97 @@ describe("cleanup", () => {
     expect(manager.hasRoom(busy.code)).toBe(true);
   });
 });
+
+describe("avatar editing at any time (1.2)", () => {
+  const PURPLE = { ...DEFAULT_AVATAR, background: "lilac", hairColor: "rose", extra: "beanie" } as const;
+
+  it("updates only the caller's own avatar, whatever the payload claims", () => {
+    const { manager } = setup();
+    const { code, host, maya } = lobby(manager);
+    const before = manager.viewFor(code, host.playerId).members.find((m) => m.id === host.playerId)!.avatar;
+    manager.updateProfile(code, maya.playerId, { avatar: PURPLE, playerId: host.playerId, id: host.playerId });
+    const members = manager.viewFor(code, host.playerId).members;
+    expect(members.find((m) => m.id === maya.playerId)!.avatar).toMatchObject(PURPLE);
+    expect(members.find((m) => m.id === host.playerId)!.avatar).toEqual(before);
+  });
+
+  it("is refused for anyone who is not a member of the room", () => {
+    const { manager } = setup();
+    const { code } = lobby(manager);
+    expectCode(() => manager.updateProfile(code, "not-a-member", { avatar: PURPLE }), "not_member");
+  });
+
+  it("sanitizes the avatar: unknown values fall back, unknown keys are dropped, shade is clamped", () => {
+    const { manager } = setup();
+    const { code, maya } = lobby(manager);
+    manager.updateProfile(code, maya.playerId, { avatar: { ...PURPLE, hairStyle: "<script>", shade: 7, evil: "x" } });
+    const a = manager.viewFor(code, maya.playerId).members.find((m) => m.id === maya.playerId)!.avatar as unknown as Record<string, unknown>;
+    expect(a.hairStyle).toBe(DEFAULT_AVATAR.hairStyle);
+    expect(a.shade).toBe(1);
+    expect(a.evil).toBeUndefined();
+    expect(a.background).toBe("lilac");
+  });
+
+  it("never pauses, resets or extends the turn timer, and changes nothing in the game", () => {
+    const { manager, clock } = setup();
+    const { code, host, maya } = lobby(manager);
+    manager.updateSettings(code, host.playerId, { turnTimer: 10 });
+    manager.start(code, host.playerId);
+    clock.advance(4_000);
+    const before = manager.sessionOf(code)!;
+    const deadline = manager.viewFor(code, host.playerId).session.turnDeadline;
+    expect(deadline).toBe(T0 + 10_000);
+    for (const id of [host.playerId, maya.playerId]) {
+      manager.updateProfile(code, id, { avatar: PURPLE });
+      clock.advance(1_000);
+    }
+    const after = manager.sessionOf(code)!;
+    expect(manager.viewFor(code, host.playerId).session.turnDeadline).toBe(deadline);
+    expect(after.turnStartedAt).toBe(before.turnStartedAt);
+    expect(after.game).toEqual(before.game);
+    // The timer still expires exactly when it would have.
+    clock.set(T0 + 10_000);
+    manager.tickRoom(code);
+    const game = manager.sessionOf(code)!.game!;
+    expect(game.turnSeq > before.game!.turnSeq || game.forcedCardId !== null).toBe(true);
+  });
+
+  it("works for a player who is out of the round, and between rounds", () => {
+    const { manager, clock } = setup();
+    const { code, host, maya } = lobby(manager);
+    manager.addBot(code, host.playerId);
+    manager.start(code, host.playerId);
+    // Maya is knocked out mid-round: she can still change her avatar.
+    const session = manager.sessionOf(code)!;
+    (session.game!.players.find((p) => p.id === maya.playerId) as { eliminated: boolean }).eliminated = true;
+    manager.updateProfile(code, maya.playerId, { avatar: PURPLE });
+    expect(manager.viewFor(code, host.playerId).members.find((m) => m.id === maya.playerId)!.avatar).toMatchObject(PURPLE);
+    // Round ends; on the results screen and into the next round it stays.
+    manager.disconnect(code, host.playerId);
+    manager.disconnect(code, maya.playerId);
+    runUntilRoundEnds(manager, code, clock);
+    manager.connect(code, host.playerId);
+    manager.connect(code, maya.playerId);
+    manager.updateProfile(code, host.playerId, { avatar: { ...PURPLE, background: "mint" } });
+    manager.start(code, host.playerId);
+    const members = manager.viewFor(code, maya.playerId).members;
+    expect(members.find((m) => m.id === maya.playerId)!.avatar).toMatchObject(PURPLE);
+    expect(members.find((m) => m.id === host.playerId)!.avatar.background).toBe("mint");
+  });
+
+  it("persists in SQLite: survives a server restart and resumes with the seat", () => {
+    const file = tempDb();
+    const first = setup(file, 5);
+    const { code, host, maya } = lobby(first.manager);
+    first.manager.start(code, host.playerId);
+    first.manager.updateProfile(code, maya.playerId, { avatar: PURPLE });
+    first.manager.close();
+    first.store.close();
+
+    const second = setup(file, 6);
+    second.manager.load();
+    expect(second.manager.resume(code, maya.token).playerId).toBe(maya.playerId);
+    const me = second.manager.viewFor(code, maya.playerId).members.find((m) => m.id === maya.playerId)!;
+    expect(me.avatar).toMatchObject(PURPLE);
+  });
+});

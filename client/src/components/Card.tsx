@@ -61,7 +61,8 @@ export function CardIcon({ kind }: { kind: CardData["kind"] }) {
           <path d="M12 12H21A9 9 0 0 1 12 21Z" fill={CARD_COLORS.green} />
           <path d="M12 12V21A9 9 0 0 1 3 12Z" fill={CARD_COLORS.blue} />
           <path d="M12 12H3A9 9 0 0 1 12 3Z" fill={CARD_COLORS.red} />
-          <circle cx="12" cy="12" r="9" fill="none" stroke="#fff" strokeWidth="1.6" />
+          {/* The card's ink: white, or dark ink on a yellow-chosen played wild. */}
+          <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="1.6" />
         </svg>
       );
     default:

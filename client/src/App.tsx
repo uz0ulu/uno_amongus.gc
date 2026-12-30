@@ -3,14 +3,14 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Sheet } from "./components/ui";
 import { getNet, useNet } from "./lib/net";
 import { type Profile, loadProfile, loadSeat, saveProfile } from "./lib/storage";
-import { AvatarEditor } from "./screens/AvatarEditor";
+import { AvatarPanel } from "./screens/AvatarEditor";
 import { Home } from "./screens/Home";
 import { HowToPlay } from "./screens/HowToPlay";
 import { Lobby } from "./screens/Lobby";
 import { Results } from "./screens/Results";
 import { Table } from "./screens/Table";
 
-type Overlay = "avatar" | "help" | null;
+type Overlay = "help" | null;
 
 /** Laptops and desktops get a wider table and a side chat panel. */
 const WIDE_QUERY = "(min-width: 900px) and (min-height: 540px)";
@@ -131,28 +131,73 @@ export function App() {
     wasInRoom.current = inRoom;
   }, [inRoom]);
 
-  const saveAvatar = (avatar: Avatar) => {
+  // ---- Avatar editor ------------------------------------------------------
+  // Opens over whatever screen is showing, so the game keeps running underneath. The draft
+  // is kept here: "Back to game" hides the editor without losing unsaved changes, and only
+  // Save sends anything. The server applies it to this socket's own seat only.
+  const mine = view?.members.find((m) => m.id === view.you);
+  const currentAvatar = mine?.avatar ?? profile.avatar;
+  const [avatarDraft, setAvatarDraft] = useState<Avatar | null>(null);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  const [avatarSaving, setAvatarSaving] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
+  const currentRef = useRef(currentAvatar);
+  currentRef.current = currentAvatar;
+  const openAvatar = useCallback(() => {
+    setAvatarDraft((draft) => draft ?? currentRef.current);
+    setAvatarError(null);
+    setAvatarOpen(true);
+    setSheet(null);
+  }, []);
+  const cancelAvatar = useCallback(() => {
+    setAvatarOpen(false);
+    setAvatarDraft(null);
+    setAvatarError(null);
+  }, []);
+  const minimizeAvatar = useCallback(() => setAvatarOpen(false), []);
+  const saveAvatar = async () => {
+    if (!avatarDraft || avatarSaving) return;
+    const avatar = avatarDraft;
+    if (view) {
+      setAvatarSaving(true);
+      const reply = await getNet().profile({ avatar });
+      setAvatarSaving(false);
+      if (!reply.ok) {
+        setAvatarError("Couldn't save your avatar. Check your connection and try again.");
+        return;
+      }
+    }
+    // Saved on this device too, so the next room and future games start with it.
     updateProfile({ ...profile, avatar });
-    if (view) void getNet().profile({ avatar });
-    setOverlay(null);
+    cancelAvatar();
   };
+  // Laptops: while the side panel is open the screen moves right by its width, so the
+  // panel never covers the table, piles, hand, controls or chat (the table re-lays itself out).
+  const sidePanel = wide && avatarOpen && avatarDraft !== null;
+  useEffect(() => {
+    document.documentElement.classList.toggle("avatar-side-open", sidePanel);
+    return () => document.documentElement.classList.remove("avatar-side-open");
+  }, [sidePanel]);
+
+  const avatarPanel = avatarOpen && avatarDraft && (
+    <AvatarPanel
+      name={mine?.name ?? profile.name}
+      avatar={avatarDraft}
+      onChange={setAvatarDraft}
+      onSave={() => void saveAvatar()}
+      onCancel={cancelAvatar}
+      onMinimize={minimizeAvatar}
+      wide={wide}
+      saving={avatarSaving}
+      error={avatarError}
+    />
+  );
 
   if (net.resuming && !view) {
     return <div className="screen splash" aria-busy="true" />;
   }
 
   if (overlay === "help") return <HowToPlay onClose={() => setOverlay(null)} />;
-  if (overlay === "avatar") {
-    const mine = view?.members.find((m) => m.id === view.you);
-    return (
-      <AvatarEditor
-        name={mine?.name ?? profile.name}
-        initial={mine?.avatar ?? profile.avatar}
-        onSave={saveAvatar}
-        onClose={() => setOverlay(null)}
-      />
-    );
-  }
 
   if (!view) {
     return (
@@ -163,8 +208,9 @@ export function App() {
           inviteCode={inviteCode}
           onHome={() => setInviteCode(null)}
           onHelp={() => setOverlay("help")}
-          onAvatar={() => setOverlay("avatar")}
+          onAvatar={openAvatar}
         />
+        {avatarPanel}
         {net.status === "offline" && <div className="offline">Reconnecting…</div>}
       </>
     );
@@ -174,6 +220,8 @@ export function App() {
   const roundOver = game?.winnerId != null;
   const showTable = game !== null && !(roundOver && dismissedRound === view.session.round);
   const showResults = showTable && roundOver;
+  // Your turn came up while the editor is open: say so, with a way straight back to the game.
+  const turnWhileEditing = avatarOpen && showTable && !roundOver && game?.turnPlayerId === view.you;
 
   return (
     <>
@@ -186,13 +234,14 @@ export function App() {
           chatOpen={chatOpen}
           onToggleChat={toggleChat}
           onMenu={() => setSheet("menu")}
+          onEditAvatar={openAvatar}
           dimmed={showResults}
           wide={wide}
         />
       ) : (
         <Lobby
           view={view}
-          onEditAvatar={() => setOverlay("avatar")}
+          onEditAvatar={openAvatar}
           onHelp={() => setOverlay("help")}
           chat={net.chat}
           bubbles={net.bubbles}
@@ -211,6 +260,7 @@ export function App() {
           bubbles={net.bubbles}
           chatOpen={chatOpen}
           onToggleChat={toggleChat}
+          onEditAvatar={openAvatar}
           wide={wide}
         />
       )}
@@ -226,13 +276,19 @@ export function App() {
               setSheet(null);
               setOverlay("help");
             }}
-            onAvatar={() => {
-              setSheet(null);
-              setOverlay("avatar");
-            }}
+            onAvatar={openAvatar}
             inGame={Boolean(game && game.winnerId === null && game.seats.some((s) => s.id === view.you))}
           />
         </Sheet>
+      )}
+      {avatarPanel}
+      {turnWhileEditing && (
+        <div className="turn-toast" role="alert">
+          <span className="turn-toast__text">It's your turn</span>
+          <button type="button" className="button button--primary turn-toast__button" onClick={minimizeAvatar}>
+            Back to Game
+          </button>
+        </div>
       )}
       {net.status === "offline" && <div className="offline">Reconnecting…</div>}
     </>

@@ -1,6 +1,7 @@
 import type { ChatMessage, RoomView } from "@gc/shared";
 import { useState } from "react";
 import { Avatar } from "../components/Avatar";
+import { EditableAvatar } from "../components/EditableAvatar";
 import { RoomChat, RowBubble, useSideChat } from "../components/RoomChat";
 import { TrophyIcon } from "../components/ui";
 import { type Bubble, errorMessage, getNet } from "../lib/net";
@@ -14,6 +15,7 @@ export function Results({
   chatOpen,
   onToggleChat,
   wide,
+  onEditAvatar,
 }: {
   view: RoomView;
   onBackToLobby: () => void;
@@ -24,6 +26,8 @@ export function Results({
   chatOpen: boolean;
   onToggleChat: () => void;
   wide: boolean;
+  /** Opens the avatar editor from your own row. */
+  onEditAvatar?: () => void;
 }) {
   const net = getNet();
   const winnerId = view.session.game?.winnerId ?? null;
@@ -65,7 +69,11 @@ export function Results({
         <ul className="results__list">
           {standings.map((m) => (
             <li key={m.id} className={`results__row ${m.id === winnerId ? "results__row--winner" : ""}`}>
-              <Avatar avatar={m.avatar} size={52} />
+              {m.id === view.you && onEditAvatar ? (
+                <EditableAvatar avatar={m.avatar} size={52} onEdit={onEditAvatar} className="results__avatar-edit" />
+              ) : (
+                <Avatar avatar={m.avatar} size={52} />
+              )}
               <span className="results__name">
                 {m.name}
                 {m.id === view.you && " (you)"}

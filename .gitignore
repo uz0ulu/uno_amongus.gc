@@ -11,3 +11,5 @@ data/
 *.sqlite-shm
 *.db
 *.pdf
+.vite/
+tests/browser/out/

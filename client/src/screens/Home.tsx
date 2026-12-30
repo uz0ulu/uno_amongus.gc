@@ -1,6 +1,6 @@
 import { MAX_PLAYERS, NAME_MAX_LENGTH, TURN_TIMER_CHOICES, normalizeRoomCode } from "@gc/shared";
 import { type FormEvent, useState } from "react";
-import { Avatar } from "../components/Avatar";
+import { EditableAvatar } from "../components/EditableAvatar";
 import { Card } from "../components/Card";
 import { Header, Segmented, Sheet } from "../components/ui";
 import { errorMessage, getNet } from "../lib/net";
@@ -129,9 +129,7 @@ export function Home({
           Your name
         </label>
         <div className="name-row">
-          <button type="button" className="name-row__avatar" onClick={onAvatar} aria-label="Customize your avatar">
-            <Avatar avatar={profile.avatar} size={48} />
-          </button>
+          <EditableAvatar avatar={profile.avatar} size={48} onEdit={onAvatar} className="name-row__avatar" />
           <input
             id="name"
             className="input"

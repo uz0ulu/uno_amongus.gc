@@ -1,6 +1,7 @@
 import { type ChatMessage, MAX_PLAYERS, type MemberView, type RoomView, TURN_TIMER_CHOICES } from "@gc/shared";
 import { useState } from "react";
 import { Avatar } from "../components/Avatar";
+import { EditableAvatar } from "../components/EditableAvatar";
 import { RoomChat, RowBubble, useSideChat } from "../components/RoomChat";
 import { Header, Segmented } from "../components/ui";
 import { type Bubble, errorMessage, getNet } from "../lib/net";
@@ -137,9 +138,7 @@ export function Lobby({
           return (
             <li key={member.id} className="player-row">
               {mine ? (
-                <button type="button" className="player-row__avatar-button" onClick={onEditAvatar} aria-label="Edit avatar">
-                  <Avatar avatar={member.avatar} size={56} />
-                </button>
+                <EditableAvatar avatar={member.avatar} size={56} onEdit={onEditAvatar} className="player-row__avatar-button" />
               ) : (
                 <Avatar avatar={member.avatar} size={56} />
               )}

@@ -203,3 +203,40 @@ describe("socket rooms", () => {
     expect(await bob.send("game:draw")).toEqual({ ok: false, error: "not_in_room" });
   });
 });
+
+describe("avatar editing over sockets (1.2)", () => {
+  const NEW = { ...DEFAULT_AVATAR, background: "lilac", hairColor: "rose", extra: "beanie" };
+  const avatarOf = (view: RoomView, id: string) => view.members.find((m) => m.id === id)!.avatar;
+
+  it("a save mid-game reaches the other player at once and survives reconnecting", async () => {
+    const { alice, bob, code, aliceJoin } = await twoPlayerRoom();
+    await alice.send("room:start");
+    await until(bob, (v) => v.session.game !== null);
+    const deadline = bob.latest().session.turnDeadline;
+
+    const seen = until(bob, (v) => avatarOf(v, aliceJoin.playerId!).extra === "beanie");
+    expect((await alice.send("room:profile", { avatar: NEW })).ok).toBe(true);
+    const view = await seen;
+    expect(avatarOf(view, aliceJoin.playerId!)).toMatchObject(NEW);
+    expect(view.session.turnDeadline).toBe(deadline);
+
+    // Alice reconnects on a new socket: her saved avatar is what everyone gets.
+    alice.socket.disconnect();
+    const again = await client();
+    expect((await again.send("room:resume", { code, token: aliceJoin.token })).ok).toBe(true);
+    expect(avatarOf(again.latest(), aliceJoin.playerId!)).toMatchObject(NEW);
+    expect(avatarOf(bob.latest(), aliceJoin.playerId!)).toMatchObject(NEW);
+  });
+
+  it("only changes the sender's own avatar; a socket with no seat is refused", async () => {
+    const { alice, bob, aliceJoin, bobJoin } = await twoPlayerRoom();
+    const bobBefore = avatarOf(alice.latest(), bobJoin.playerId!);
+    const changed = until(bob, (v) => avatarOf(v, aliceJoin.playerId!).extra === "beanie");
+    expect((await alice.send("room:profile", { avatar: NEW, playerId: bobJoin.playerId })).ok).toBe(true);
+    const view = await changed;
+    expect(avatarOf(view, bobJoin.playerId!)).toEqual(bobBefore);
+
+    const stranger = await client();
+    expect(await stranger.send("room:profile", { avatar: NEW })).toEqual({ ok: false, error: "not_in_room" });
+  });
+});

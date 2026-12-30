@@ -895,10 +895,17 @@
   position: relative;
 }
 
-/* The chosen wild color shows as a thin accent inside the top card's black face. */
+/* A played wild shows the chosen color across its whole interior, inside the four-color
+   border. --chosen is CARD_COLORS[game.currentColor], the server's authoritative color, so
+   every player (and a refresh) sees the same. In a hand, wilds keep their black interior. */
 .pile__top[data-wild] .card__face {
-  box-shadow: inset 0 0 0 max(2px, calc(var(--w) * 0.045)) var(--chosen);
-  transition: box-shadow 0.3s;
+  background: var(--chosen);
+  transition: background-color 0.3s;
+}
+
+/* Yellow takes the same dark ink as yellow numbered cards; other colors keep white. */
+.pile__top[data-wild][data-chosen="yellow"] .card {
+  color: #1b1f26;
 }
 
 .card--landing {
@@ -1125,7 +1132,13 @@
 .hand__card {
   position: absolute;
   top: 0;
+  z-index: var(--z);
   animation: deal 0.32s ease-out backwards;
+}
+
+/* A keyboard-focused card is drawn above its neighbours, so its whole outline shows. */
+.hand__card:focus-visible {
+  z-index: 100;
 }
 
 .card--playable {
@@ -1303,6 +1316,34 @@
 @media (hover: hover) {
   .card--playable:hover {
     transform: translateY(-22px);
+  }
+  /* The hovered card comes in front of its neighbours... */
+  .hand__card.card--playable:hover {
+    z-index: 100;
+  }
+  /* ...and keeps the strip it rose out of, so the pointer near its lower edge doesn't
+     drop it again (flicker) or land on the card beside it. */
+  .hand__card.card--playable:hover::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    height: 24px;
+  }
+  /* The hover lift (22px) is taller than the 18px of room the scroller had above the cards,
+     and a horizontal scroller always clips vertically, so the top of the raised card was cut
+     off. Give it 12px more headroom above, without moving the cards. That extra strip
+     overlaps the bottom of your own seat, so the scroller lets clicks through; only the
+     cards take them (wheel scrolling still bubbles from the cards to the scroller). */
+  .hand__scroll {
+    padding-top: 30px;
+    margin-top: -12px;
+    height: calc(100% + 12px);
+    pointer-events: none;
+  }
+  .hand__card {
+    pointer-events: auto;
   }
   .pile:not(:disabled):hover .pile__card {
     transform: translateY(-3px);
@@ -2342,4 +2383,135 @@
 /* The results card scrolls when space is short, rather than squashing its buttons. */
 .results > * {
   flex-shrink: 0;
+}
+
+/* ===== Avatar editing from anywhere ===================================== */
+/* Your own avatar is a button: a small pencil badge marks it as editable. */
+.avatar-edit {
+  position: relative;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 50%;
+  line-height: 0;
+  color: inherit;
+}
+
+.avatar-edit__pencil {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: clamp(16px, 34%, 24px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--cream);
+  border: 2px solid var(--bg);
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.avatar-edit__pencil-icon {
+  width: 60%;
+  height: 60%;
+  background: var(--cream-text);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z'/%3E%3Cpath d='M13.5 6.5l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z'/%3E%3Cpath d='M13.5 6.5l4 4'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* At the table the avatar fills its seat circle, as before. */
+.seat__avatar-edit,
+.seat__avatar-edit > svg {
+  width: 100%;
+  height: 100%;
+}
+
+/* Phones: a bottom sheet sized to the visible height, scrolling inside itself. */
+.sheet--avatar {
+  max-height: min(88dvh, calc(var(--vvh, 100dvh) - var(--safe-top) - 12px));
+}
+
+/* Laptops: a compact panel on the left; the table, piles, hand and controls stay usable. */
+.avatar-panel {
+  position: fixed;
+  left: 16px;
+  top: calc(var(--safe-top) + 16px);
+  bottom: calc(var(--safe-bottom) + 16px);
+  width: 340px;
+  z-index: 41;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 18px 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  animation: rise 0.2s ease-out;
+}
+
+.avatar-panel__body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.avatar-panel__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.avatar-panel__error {
+  margin: 0 0 10px;
+}
+
+/* Your turn started while editing: a compact notice with a way straight back. */
+.turn-toast {
+  position: fixed;
+  top: calc(var(--safe-top) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 8px 8px 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  font-weight: 700;
+  white-space: nowrap;
+  animation: rise 0.2s ease-out;
+}
+
+.turn-toast__button {
+  height: 40px;
+  font-size: 15px;
+}
+
+/* The side panel's width plus its 16px margins on both sides. */
+:root {
+  --avatar-side: 372px;
+}
+
+.avatar-side-open #root {
+  padding-left: var(--avatar-side);
+}
+
+.avatar-side-open .room-chat,
+.avatar-side-open .results-backdrop {
+  left: var(--avatar-side);
+}
+
+.avatar-panel__actions .button {
+  padding: 0 10px;
+  font-size: 16px;
+  white-space: nowrap;
+}
+
+.avatar-side-open .turn-toast {
+  left: calc(50% + var(--avatar-side) / 2);
 }

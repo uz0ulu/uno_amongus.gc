@@ -11,6 +11,7 @@ import {
 import { type CSSProperties, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Avatar } from "../components/Avatar";
 import { Card, CardBack } from "../components/Card";
+import { EditableAvatar } from "../components/EditableAvatar";
 import { ColorPicker, TargetPicker } from "../components/Pickers";
 import { ChatBar, ChatHistory } from "../components/RoomChat";
 import { Header, TrophyIcon } from "../components/ui";
@@ -195,6 +196,7 @@ export function Table({
   chatOpen,
   onToggleChat,
   onMenu,
+  onEditAvatar,
   dimmed,
   wide,
 }: {
@@ -206,6 +208,8 @@ export function Table({
   chatOpen: boolean;
   onToggleChat: () => void;
   onMenu: () => void;
+  /** Opens the avatar editor from your own seat. */
+  onEditAvatar?: () => void;
   dimmed?: boolean;
   /** Laptop/desktop: larger cards and a wider table. */
   wide?: boolean;
@@ -464,6 +468,7 @@ export function Table({
                 className="pile pile__top"
                 style={{ "--chosen": CARD_COLORS[game.currentColor] } as CSSProperties}
                 data-wild={game.topCard.color === null || undefined}
+                data-chosen={game.currentColor}
               >
                 <Card key={game.topCard.id} card={game.topCard} width={pileW} className="card--landing" />
               </span>
@@ -480,6 +485,7 @@ export function Table({
                 active={spot.seat.id === game.turnPlayerId && playing}
                 bubble={bubbleFor(spot.seat.id)}
                 flag={flagFor(spot.seat.id)}
+                onEditAvatar={spot.isYou ? onEditAvatar : undefined}
               />
             ))}
 
@@ -510,7 +516,7 @@ export function Table({
                           width={cardW}
                           onClick={() => tapCard(card)}
                           className={`hand__card ${state} ${tappable} ${shaking === card.id ? "card--shake" : ""}`}
-                          style={{ left: i * step, zIndex: i + 1 }}
+                          style={{ left: i * step, "--z": i + 1 } as CSSProperties}
                         />
                       );
                     })}
@@ -662,6 +668,7 @@ function Seat({
   active,
   bubble,
   flag,
+  onEditAvatar,
 }: {
   spot: SeatSpot;
   compact: boolean;
@@ -671,6 +678,8 @@ function Seat({
   active: boolean;
   bubble: Bubble | undefined;
   flag: { kind: "caught" | "declared"; text: string; label: string } | null;
+  /** Your own seat only: the avatar opens the editor (also while you're out of the round). */
+  onEditAvatar?: () => void;
 }) {
   const { seat, member, isYou } = spot;
   const wins = member?.wins ?? 0;
@@ -717,7 +726,13 @@ function Seat({
         </div>
       )}
       <div className="seat__avatar">
-        {member ? <Avatar avatar={member.avatar} size={avatarSize} /> : <span className="seat__placeholder" />}
+        {member && onEditAvatar ? (
+          <EditableAvatar avatar={member.avatar} size={avatarSize} onEdit={onEditAvatar} className="seat__avatar-edit" />
+        ) : member ? (
+          <Avatar avatar={member.avatar} size={avatarSize} />
+        ) : (
+          <span className="seat__placeholder" />
+        )}
       </div>
       <div className="seat__label">
         <span className="seat__name">
